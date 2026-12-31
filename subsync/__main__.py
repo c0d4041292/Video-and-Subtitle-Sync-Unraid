@@ -1,7 +1,8 @@
 """python -m subsync            scan forever (what the container runs)
 python -m subsync check FILE  check one video and print the result, saving nothing
 python -m subsync trial [--size N] NAME...  limit scans to 20 random videos plus the names given;
-                              with --size, make a new list of N videos that have no result yet"""
+                              with --size, make a new list of N videos that have no result yet
+python -m subsync bazarr-check  try the address and key for Bazarr"""
 import argparse
 import json
 import logging
@@ -14,9 +15,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
-from . import config
+from . import bazarr, config
 from .check import check, externals, signature
 from .names import describe
+from .replace import Replacer
 from .store import Store, known_paths, now
 
 log = logging.getLogger("subsync")
@@ -189,8 +191,12 @@ def requests(store):
     return got
 
 
+def root_of(path):
+    return next((r for r in roots() if (path + "/").startswith(r.rstrip("/") + "/")), None)
+
+
 def accept(store, path):
-    root = next((r for r in roots() if (path + "/").startswith(r.rstrip("/") + "/")), None)
+    root = root_of(path)
     real = os.path.realpath(path)
     if root is None or not (real + "/").startswith(os.path.realpath(root).rstrip("/") + "/"):
         return f"{path} is not in a media folder that is being checked."
@@ -224,6 +230,8 @@ def main():
         args.add_argument("names", nargs="*")
         args = args.parse_args(sys.argv[2:])
         return trial(args.names, args.size)
+    if sys.argv[1:] == ["bazarr-check"]:
+        return bazarr.check_setup()
     if len(sys.argv) > 1:
         raise SystemExit(__doc__)
     for s in (signal.SIGTERM, signal.SIGINT):
@@ -242,6 +250,7 @@ def main():
             except Exception:                     # a full disk, for example; try again shortly
                 log.exception("Could not take in check requests")
     threading.Thread(target=watch, daemon=True).start()
+    threading.Thread(target=Replacer(store, stop, root_of, lambda p: accept(store, p)).run, daemon=True).start()
 
     def loop():
         while not stop.is_set():

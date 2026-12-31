@@ -109,3 +109,50 @@ def test_results(site):
     assert len(synced) == sum(lib["counts"]["in_sync"] for lib in status["libraries"])
     assert browse(site, site.movies)[1]["results"]["One (2001)"] == {"counts": {"in_sync": 1}, "requested": 1}
     assert site("/api/browse")[1]["results"]["Films"]["counts"] == {"in_sync": 1}
+
+
+def test_replace_request(site, monkeypatch):
+    import sqlite3
+    folder = site.movies + "/One (2001)"
+    path, sub = folder + "/One (2001).mkv", folder + "/One (2001).en.srt"
+    db = sqlite3.connect(server.DB_PATH)
+    sample.build().backup(db)
+    db.execute("UPDATE files SET path=? WHERE id=1", (path,))
+    db.execute("DELETE FROM subtitles WHERE file_id=1")
+    db.execute("INSERT INTO subtitles (file_id,source,sub_path,forced,status) VALUES (1,'external',?,0,'needs_attention')", (sub,))
+    db.commit()
+    ask = {"path": path, "sub_path": sub}
+    waiting = site.root / "config" / "replace-requests"
+
+    assert site("/api/replace", ask)[0] == 409 and site("/api/status")[1]["can_replace"] is False        # not set up
+    (site.root / "config" / "bazarr-key").write_text("very-secret")
+    monkeypatch.setenv("BAZARR_URL", "http://hidden.example:6767")
+    assert site("/api/replace", ask, kind="text/plain")[0] == 415
+    for body in ({}, {"path": path}, {"path": path, "sub_path": 5}, {"path": "", "sub_path": sub}):
+        assert site("/api/replace", body)[0] == 400, body
+    assert site("/api/replace", {"path": path, "sub_path": "/etc/passwd"})[0] == 403
+    assert site("/api/replace", {"path": path, "sub_path": folder + "/other.srt"})[0] == 404
+    assert not waiting.exists()
+
+    for _ in range(3):                                                               # repeated presses count once
+        assert site("/api/replace", ask) == (200, {"replace_waiting": [path]})
+    assert [json.loads(f.read_text()) for f in waiting.iterdir()] == [ask]
+
+    db.execute("CREATE TABLE IF NOT EXISTS replacements (id INTEGER PRIMARY KEY, path TEXT, sub_path TEXT, state TEXT, "
+               "result TEXT, message TEXT, requested_at TEXT, finished_at TEXT, undo TEXT)")
+    db.execute("INSERT INTO replacements (path,sub_path,state,undo) VALUES (?,?,'working','internal')", (path, sub))
+    db.execute("INSERT INTO replacements (path,sub_path,state,finished_at) VALUES ('/old','/old','done','2001-01-01T00:00:00Z')")
+    db.commit()
+    for f in waiting.iterdir():
+        f.unlink()
+    assert site("/api/replace", ask) == (200, {"replace_waiting": []})                # already under way
+    server._cached.clear()
+    status = site("/api/status")[1]
+    assert status["can_replace"] is True and [r["path"] for r in status["replacements"]] == [path]
+    assert not any(x in json.dumps(status) for x in ("very-secret", "hidden.example", "internal"))
+
+    db.execute("DELETE FROM replacements")
+    db.execute("UPDATE subtitles SET status='in_sync' WHERE file_id=1")
+    db.commit()
+    db.close()
+    assert site("/api/replace", ask)[0] == 409

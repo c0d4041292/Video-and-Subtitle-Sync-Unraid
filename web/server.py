@@ -102,6 +102,7 @@ def read_results(db):
             f"SELECT COUNT(*) FROM files WHERE {col['requested_at']} IS NOT NULL").fetchone()[0],
         "last_checked": db.execute("SELECT MAX(checked_at) FROM files").fetchone()[0],
         "files": files_with(db, col, ("needs_attention", "could_not_check")),
+        "replacements": read_replacements(db),
     }
 
 
@@ -125,6 +126,24 @@ def read_folder(db, folder):
         if not deeper:
             e["reason"], e["checked_at"] = r["reason"], r["checked_at"]
     return entries
+
+
+def read_replacements(db):
+    """Searches for another subtitle that are under way or ended in the last day, newest first."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'replacements'").fetchone():
+        return []
+    return [dict(r) for r in db.execute(
+        "SELECT r.path, r.sub_path, r.state, r.result, r.message, r.finished_at, f.title FROM replacements r "
+        "LEFT JOIN files f ON f.path = r.path WHERE r.state != 'done' "
+        "OR r.finished_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day') ORDER BY r.id DESC")]
+
+
+def read_subtitle(db, path, sub_path):
+    """The subtitle's status, and which videos are already having theirs replaced."""
+    start_reading(db)
+    r = db.execute("SELECT s.status, s.forced FROM subtitles s JOIN files f ON f.id = s.file_id "
+                   "WHERE f.path = ? AND s.sub_path = ?", (path, sub_path)).fetchone()
+    return r, [x["path"] for x in read_replacements(db) if x["state"] != "done"]
 
 
 def load_sample(read):
@@ -191,6 +210,8 @@ def results_payload(read, use_sample):
                             "message": f"The results file could not be opened ({e})."}
     if read is read_results:
         payload["waiting"] = [] if use_sample else media.waiting()
+        payload["can_replace"] = not use_sample and media.can_replace()
+        payload["replace_waiting"] = [] if use_sample else [d["path"] for d in media.left("replace-requests")]
     return payload
 
 
@@ -220,6 +241,27 @@ def browse_payload(path, results_only):
     return payload
 
 
+def ask_for_check(body):
+    media.request_check(body["path"])
+    return {"waiting": media.waiting()}
+
+
+def ask_for_replacement(body):
+    path, sub_path = body["path"], body["sub_path"]
+    subtitle, active = None, []
+    if isinstance(path, str) and isinstance(sub_path, str):
+        try:
+            with _read_lock:
+                subtitle, active = load_live(lambda db: read_subtitle(db, path, sub_path))
+        except (ResultsError, sqlite3.Error, OSError):
+            raise media.BrowseError(503, "The results could not be read just now. Try again in a moment.")
+    media.request_replacement(path, sub_path, subtitle, active)
+    return {"replace_waiting": [d["path"] for d in media.left("replace-requests")]}
+
+
+ACTIONS = {"/api/check": (ask_for_check, ("path",)), "/api/replace": (ask_for_replacement, ("path", "sub_path"))}
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
@@ -239,25 +281,23 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, "text/plain", b"Not found")
 
     def do_POST(self):
-        if self.path != "/api/check":
+        if self.path not in ACTIONS:
             return self.reply(404, "text/plain", b"Not found")
         # Another website open in the same browser cannot send this type without permission,
-        # which this server never gives, so it cannot start checks.
+        # which this server never gives, so it cannot start anything here.
         if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
             return self.reply_json(415, {"error": "Send JSON."})
+        act, needed = ACTIONS[self.path]
         try:
             length = int(self.headers.get("Content-Length", ""))
             if not 0 < length <= 8192:
                 raise ValueError
-            path = json.loads(self.rfile.read(length))["path"]
+            body = json.loads(self.rfile.read(length))
+            body = {k: body[k] for k in needed}
         except (ValueError, KeyError, TypeError):
             self.close_connection = True
             return self.reply_json(400, {"error": "The request was not understood."})
-
-        def accept():
-            media.request_check(path)
-            return {"waiting": media.waiting()}
-        self.reply_or_error(accept)
+        self.reply_or_error(lambda: act(body))
 
     def reply_or_error(self, make):
         try:

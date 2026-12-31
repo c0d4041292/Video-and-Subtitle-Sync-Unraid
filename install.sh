@@ -5,12 +5,16 @@
 main() {
   set -euo pipefail
   local image="${SUBSYNC_IMAGE:-ghcr.io/c0d4041292/video-and-subtitle-sync-unraid:latest}" name=subsync
-  local data=/mnt/user/appdata/subsync port=8585 workers=1 threshold=0.6 hours=24 skip=""
+  local data=/mnt/user/appdata/subsync port=8585 workers=1 threshold=0.6 hours=24 skip="" bazarr="" asked=""
   local movies="" tv=() trial="" all="" also=() size=() saved arg
 
   # --data must be known first, because the settings of the last install are kept there.
   local prev=""
-  for arg in "$@"; do [ "$prev" = --data ] && data="$arg"; prev="$arg"; done
+  for arg in "$@"; do
+    [ "$prev" = --data ] && data="$arg"
+    [ "$arg" = --bazarr ] && asked=1
+    prev="$arg"
+  done
   saved="$data/install-settings"
 
   # With no folders given, reuse the last install's settings and let any new options win.
@@ -26,7 +30,7 @@ main() {
     case "$1" in
       --all) all=1; shift; continue ;;
       --trial) trial=1; shift; continue ;;
-      --movies|--tv|--data|--port|--workers|--threshold|--hours|--also|--skip|--trial-size)
+      --movies|--tv|--data|--port|--workers|--threshold|--hours|--also|--skip|--trial-size|--bazarr)
         [ $# -ge 2 ] || die "$1 needs a value." ;;
       *) die "Unknown option: $1" ;;
     esac
@@ -39,6 +43,7 @@ main() {
       --threshold) threshold="$2" ;;
       --hours) hours="$2" ;;
       --skip) skip="$2" ;;
+      --bazarr) bazarr="$2" ;;
       --trial-size) [[ "$2" =~ ^[1-9][0-9]*$ ]] || die "--trial-size needs a whole number."
         trial=1; size=(--size "$2") ;;
       --also) trial=1; also+=("$2") ;;
@@ -49,6 +54,10 @@ main() {
   [ -n "$movies" ] || [ ${#tv[@]} -gt 0 ] || die "Say where your media is, with --movies FOLDER and/or --tv FOLDER."
   [ -z "$trial" ] || [ -z "$all" ] || die "Use either --trial or --all, not both."
   [[ "$data" = /* ]] || die "--data must be a full path."
+  case "$bazarr" in
+    "") ;;
+    *[!0-9]*) [[ "$bazarr" =~ ^https?://[^[:space:]/]+ ]] || die "--bazarr needs a port, such as 6767, or an address starting with http://." ;;
+  esac
   command -v docker >/dev/null || die "Docker was not found. Run this in the Unraid terminal with Docker turned on."
 
   local mounts=() paths=() folders=() keep=(--data "$data" --port "$port" --workers "$workers" --threshold "$threshold" --hours "$hours" --skip "$skip")
@@ -64,11 +73,20 @@ main() {
     mounts+=(-v "$t:/tv/$base:ro"); paths+=("/tv/$base"); folders+=("$t"); keep+=(--tv "$t")
   done
 
+  # The container cannot use "localhost" for this server, so a bare port goes through Docker's own name for it.
+  local extra=() address="$bazarr"
+  if [ -n "$bazarr" ]; then
+    keep+=(--bazarr "$bazarr")
+    [[ "$bazarr" = http* ]] || address="http://host.docker.internal:$bazarr"
+    extra=(--add-host host.docker.internal:host-gateway -e BAZARR_URL="$address")
+  fi
+
   echo "Downloading $image"
   docker pull "$image" || die "The download failed. Nothing was changed."
 
   if [ ! -d "$data" ]; then mkdir -p "$data"; fi
   chown 99:100 "$data"                          # Unraid's usual owner, which the container runs as
+  if [ -n "$asked" ] && [ -n "$bazarr" ]; then setup_bazarr; fi
   if [ -n "$all" ]; then rm -f "$data/only.txt"; fi
   if [ -n "$trial" ]; then
     # Done before the start, so that a full scan does not begin first.
@@ -83,7 +101,7 @@ main() {
     --memory 4g --cpu-shares 128 \
     -e MEDIA_PATHS="$(IFS=:; echo "${paths[*]}")" -e WORKERS="$workers" \
     -e THRESHOLD_SECONDS="$threshold" -e SCAN_INTERVAL_HOURS="$hours" \
-    -e SKIP_LIBRARIES="$skip" \
+    -e SKIP_LIBRARIES="$skip" "${extra[@]}" \
     -p "$port:8585" "${mounts[@]}" -v "$data:/config" \
     --label net.unraid.docker.webui="http://[IP]:[PORT:8585]" \
     "$image" >/dev/null || die "The container could not start. See the message above."
@@ -102,6 +120,29 @@ main() {
   done
   docker logs --tail 30 "$name"
   die "It did not start properly. The log is above."
+}
+
+# Uses the variables of main. The key goes from the keyboard to a file that only the container can read.
+setup_bazarr() {
+  local file="$data/bazarr-key" key code try
+  for try in 1 2 3 4; do
+    if [ -s "$file" ]; then
+      code=0
+      docker run --rm --user 99:100 --cap-drop ALL "${extra[@]}" -v "$data:/config:ro" "$image" python -m subsync bazarr-check || code=$?
+      [ "$code" != 0 ] || return 0
+      [ "$code" = 3 ] || die "Bazarr did not answer at $address. Check the port or address after --bazarr. The running checker was not changed."
+      rm -f "$file"
+    fi
+    [ "$try" != 4 ] || break
+    { : < /dev/tty; } 2>/dev/null || die "Run this in a terminal, so that it can ask for the Bazarr API key."
+    echo "Paste the API key from Bazarr (Settings > General > Security) and press Enter. It is not shown while you paste." > /dev/tty
+    IFS= read -rs key < /dev/tty || die "No key was given. The running checker was not changed."
+    key="${key//[^[:alnum:]_-]/}"
+    [ -n "$key" ] || continue
+    ( umask 077; printf '%s\n' "$key" > "$file" )
+    chown 99:100 "$file"
+  done
+  die "Bazarr did not accept the key. The running checker was not changed."
 }
 
 die() { echo "$*" >&2; exit 1; }

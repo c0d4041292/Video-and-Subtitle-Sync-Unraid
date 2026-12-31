@@ -62,6 +62,11 @@ header { margin-bottom: 24px; }
   align-items: center; margin-top: 24px; }
 .libs .bar { height: 8px; margin: 0; }
 
+.searches { margin-bottom: 28px; }
+.searches h2 { font-size: 15px; font-weight: 650; margin: 0 0 6px; }
+.searches ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; overflow-wrap: anywhere; }
+.replace p { margin-top: 10px; max-width: 70ch; }
+
 .tools { display: flex; justify-content: space-between; align-items: end; gap: 12px; flex-wrap: wrap;
   border-bottom: 1px solid var(--line); }
 .tabs { display: flex; gap: 22px; }
@@ -153,6 +158,10 @@ tr.episode > td:first-child { padding-left: 30px; }
   </header>
 
   <div id="results" hidden>
+    <section id="searches" class="searches" aria-label="New subtitles from Bazarr" hidden>
+      <h2>New subtitles from Bazarr</h2>
+      <ul id="search-list"></ul>
+    </section>
     <section class="progress" aria-label="Overall progress">
       <p class="headline"><b class="num" id="percent"></b><span id="summary"></span></p>
       <div class="bar" id="bar" aria-hidden="true"></div>
@@ -221,6 +230,7 @@ const EMPTY = {
 let data = null, library = "", tab = "needs_attention", sort = FIRST_SORT.needs_attention, limit = PAGE;
 let inSync = { files: null, version: "" };  // loaded only when that list is open
 let folder = { path: "", roots: [], entries: null, results: {}, waiting: [], error: "" }, confirming = "";
+let replacing = "";  // the subtitle whose "Find another subtitle" button was pressed once
 const open = new Set();
 
 function el(tag, props = {}, ...kids) {
@@ -369,7 +379,8 @@ function cell(key, f) {
   return td;
 }
 
-function subtitleItem(s) {
+function subtitleItem(s, file) {
+  const original = s;
   const name = [s.language || "Unknown language", s.title, s.forced ? "forced" : null,
     s.source === "embedded" ? `inside the video file, track ${s.stream_index}` : "separate file", s.codec].filter(Boolean).join(", ");
   const parts = [];
@@ -381,7 +392,46 @@ function subtitleItem(s) {
   if (s.confidence != null) parts.push("confidence " + confidenceText(s).toLowerCase());
   return el("li", {}, el("strong", {}, name), el("div", {}, s.message || (s.status === "in_sync" ? "In sync." : PROBLEM[s.reason] || "")),
     parts.length ? el("div", { className: "quiet num" }, parts.join(" · ")) : null,
-    s.sub_path ? el("div", { className: "path" }, s.sub_path) : null);
+    s.sub_path ? el("div", { className: "path" }, s.sub_path) : null, replaceControl(original, file));
+}
+
+/* ---- Another subtitle from Bazarr ---- */
+const running = path => data.replacements?.find(r => r.path === path && r.state !== "done");
+const replaceBusy = () => !!(data?.replace_waiting?.length || data?.replacements?.some(r => r.state !== "done"));
+
+function replaceControl(s, file) {
+  if (!data.can_replace || s.source !== "external" || s.forced || s.status === "in_sync" || !/\.srt$/i.test(s.sub_path || "")) return null;
+  const id = "replace:" + s.sub_path;
+  const active = running(file.path);
+  if (active || data.replace_waiting.includes(file.path))
+    return el("div", { className: "replace" }, el("button", { className: "act", disabled: true }, active && active.state !== "waiting" ? "Searching" : "Queued"));
+  const show = to => { replacing = to; renderRows(); };
+  if (replacing !== s.sub_path)
+    return el("div", { className: "replace" }, el("button", { className: "act", "data-id": id, onclick: () => show(s.sub_path) }, "Find another subtitle"));
+  const yes = el("button", { className: "act", "data-id": id + ":yes" }, "Yes, replace it");
+  yes.addEventListener("click", async () => {
+    yes.disabled = true;
+    try {
+      const got = await getJson("/api/replace", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: file.path, sub_path: s.sub_path }) });
+      data.replace_waiting = got.replace_waiting; replacing = "";
+      renderRows();
+      schedule(BUSY_MS);
+    } catch (err) { yes.disabled = false; showAlert(err.message); }
+  });
+  return el("div", { className: "replace" },
+    el("p", {}, "Bazarr will delete this subtitle file, stop using that download, and look for another one. "
+      + "Up to three are tried. A copy of this one is saved first, and it is put back if none is better."),
+    yes, " ", el("button", { className: "act", "data-id": id, onclick: () => show("") }, "Cancel"));
+}
+
+const SEARCH_STATE = { waiting: "Waiting for its turn.", working: "Searching.", restoring: "Putting the subtitle back." };
+function renderSearches() {
+  const list = data.replacements || [];
+  $("searches").hidden = !list.length;
+  $("search-list").replaceChildren(...list.slice(0, 10).map(r => el("li", {},
+    el("strong", {}, r.title || r.path.split("/").at(-1)), " ", r.message || SEARCH_STATE[r.state] || "",
+    r.finished_at ? el("span", { className: "quiet" }, " " + ago(r.finished_at)) : null)));
 }
 
 async function getJson(url, options) {
@@ -540,7 +590,7 @@ function renderRows() {
     if (f.episodes) return [row, ...f.episodes.sort(byEpisode).flatMap(e => rows(e, true))];
     return [row, el("tr", { className: inner ? "detail inner" : "detail" }, el("td", { colSpan: cols.length },
       el("div", { className: "path" }, f.path),
-      f.subtitles.length ? el("ul", {}, ...f.subtitles.map(subtitleItem)) : null,
+      f.subtitles.length ? el("ul", {}, ...f.subtitles.map(s => subtitleItem(s, f))) : null,
       isSample ? null : checkButton(f.path, "Check again", isWaiting(f.path) ? "Queued" : "")))];
   }
   $("table").className = { could_not_check: "failed", in_sync: "synced" }[tab] || "";
@@ -661,7 +711,7 @@ function render() {
   data.files.forEach(f => f.worst = worst(f));
   $("scan").textContent = scanLine();
   showAlert(alertText());
-  renderProgress(); renderView();
+  renderProgress(); renderSearches(); renderView();
   if (!$("head").children.length) renderHead();
   const tabFocused = $("tabs").contains(document.activeElement);
   renderTabs();
@@ -685,7 +735,7 @@ async function refresh() {
     }
     render();
   } catch (e) { lostContact(e); }
-  schedule(data?.requested || data?.waiting?.length ? BUSY_MS : REFRESH_MS);
+  schedule(data?.requested || data?.waiting?.length || replaceBusy() ? BUSY_MS : REFRESH_MS);
 }
 
 $("rows").addEventListener("click", e => {

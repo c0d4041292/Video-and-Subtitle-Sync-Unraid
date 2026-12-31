@@ -1,14 +1,16 @@
 """The media browser: lists folders inside the mounted libraries and asks the checker to check one.
 
-Media is only ever listed here, never opened. A check is requested by leaving a small file in the
-data folder, as described in the results format; the checker picks it up and deletes it.
+Media is only ever listed here, never opened. A check, or a search for another subtitle, is requested by
+leaving a small file in the data folder, as described in the results format; the checker picks it up and deletes it.
 """
 import json
 import os
+import threading
 import uuid
 
 CONFIG_DIR = os.environ.get("CONFIG_DIR", "/config")
 MAX_WAITING = 100
+MAX_REPLACING = 10
 
 # The same rules as the checker, so that nothing is offered that it would ignore (tests compare them).
 VIDEO = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".wmv", ".webm"}
@@ -80,25 +82,39 @@ def listing(path):
             for names, is_folder in ((folders, True), (videos, False)) for n in sorted(names, key=str.lower)]
 
 
-def requests_folder():
-    return os.path.join(CONFIG_DIR, "requests")
-
-
-def waiting():
-    """Paths asked for that the checker has not picked up yet."""
-    out = []
+def left(kind):
+    """Requests of one kind that the checker has not picked up yet."""
+    folder, out = os.path.join(CONFIG_DIR, kind), []
     try:
-        names = os.listdir(requests_folder())
+        names = os.listdir(folder)
     except FileNotFoundError:
         return out
     for n in names:
         if n.endswith(".json"):
             try:
-                with open(os.path.join(requests_folder(), n), encoding="utf-8") as f:
-                    out.append(json.load(f)["path"])
+                with open(os.path.join(folder, n), encoding="utf-8") as f:
+                    d = json.load(f)
+                d["path"]
+                out.append(d)
             except (OSError, ValueError, KeyError, TypeError):
                 pass                              # just picked up, or not ours
     return out
+
+
+def leave(kind, request):
+    folder = os.path.join(CONFIG_DIR, kind)
+    try:
+        os.makedirs(folder, exist_ok=True)
+        target = os.path.join(folder, uuid.uuid4().hex)
+        with open(target + ".tmp", "x", encoding="utf-8") as f:
+            json.dump(request, f)
+        os.rename(target + ".tmp", target + ".json")
+    except OSError as e:
+        raise BrowseError(500, f"The request could not be saved ({e.strerror}).")
+
+
+def waiting():
+    return [d["path"] for d in left("requests")]
 
 
 def request_check(path):
@@ -112,11 +128,35 @@ def request_check(path):
         return
     if len(queue) >= MAX_WAITING:
         raise BrowseError(429, "Too many checks are already waiting. Try again once some have started.")
-    try:
-        os.makedirs(requests_folder(), exist_ok=True)
-        target = os.path.join(requests_folder(), uuid.uuid4().hex)
-        with open(target + ".tmp", "x", encoding="utf-8") as f:
-            json.dump({"path": path}, f)
-        os.rename(target + ".tmp", target + ".json")
-    except OSError as e:
-        raise BrowseError(500, f"The request could not be saved ({e.strerror}).")
+    leave("requests", {"path": path})
+
+
+# ---- Having Bazarr find another subtitle ----
+
+_replace_lock = threading.Lock()
+
+
+def can_replace():
+    """Whether Bazarr was set up. Its address and key are never sent to the page."""
+    return bool(os.environ.get("BAZARR_URL")) and os.path.exists(os.path.join(CONFIG_DIR, "bazarr-key"))
+
+
+def request_replacement(path, sub_path, subtitle, active):
+    """subtitle: its row in the results, or None. active: videos the checker is already doing this for."""
+    if not isinstance(path, str) or not isinstance(sub_path, str) or not path or not sub_path:
+        raise BrowseError(400, "No subtitle was given.")
+    allowed(path)
+    allowed(sub_path)
+    if not can_replace():
+        raise BrowseError(409, "Bazarr has not been set up yet.")
+    if not subtitle or subtitle["forced"] or not sub_path.lower().endswith(".srt"):
+        raise BrowseError(404, "That subtitle is not in the results, or cannot be replaced.")
+    if subtitle["status"] == "in_sync":
+        raise BrowseError(409, "That subtitle is in sync, so it will not be replaced.")
+    with _replace_lock:                           # so that two quick presses count once
+        busy = set(active) | {d["path"] for d in left("replace-requests")}
+        if path in busy:
+            return
+        if len(busy) >= MAX_REPLACING:
+            raise BrowseError(429, "Too many searches are already waiting. Try again once some have finished.")
+        leave("replace-requests", {"path": path, "sub_path": sub_path})

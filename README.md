@@ -2,7 +2,8 @@
 
 Finds movies and episodes whose subtitles are early, late or drifting. It compares when people speak with when the
 subtitles appear, and shows progress and the files that need attention on a web page. It does not compare the sound
-with the picture. Your media is mounted read-only and never changed. It uses the processor, not the graphics card.
+with the picture. Your media is mounted read-only and never changed by
+the checker; only Bazarr can replace a subtitle, and only when you press the button for it. It uses the processor, not the graphics card.
 
 ## Install
 In the Unraid terminal, with your own folders:
@@ -17,6 +18,22 @@ Repeat `--tv` for each TV or anime folder. Add `--also "Movie Name (2001)"` for 
 
 The page lists what needs attention, what could not be checked and what is in sync. Under "Browse media" you can open
 your folders and check a video, a season or a whole show straight away, ahead of the normal scan.
+
+## Find another subtitle with Bazarr (optional)
+Add `--bazarr 6767` to the install command, with the port Bazarr has on this server, or give a full address such as
+`--bazarr http://192.168.1.5:6767`. The installer then asks for Bazarr's API key and tries it. The key is kept in the
+data folder, readable only by the container, and is never sent to the page.
+
+A subtitle that needs attention, or could not be checked, then has a "Find another subtitle" button. It works on `.srt`
+files next to the video that Bazarr knows about, one at a time:
+
+1. A copy of the subtitle is saved in the data folder, under `replaced`.
+2. Bazarr deletes the subtitle, puts that download on its blacklist and searches again. If it did not download the
+   subtitle itself, it only searches.
+3. The new subtitle is compared with the speech. If it is not in sync, up to two more are tried.
+4. The best one is kept. If none is clearly better than the old one, the old one is put back.
+
+Bazarr's own rules still apply. With a high minimum score it will often find nothing else.
 
 ## Update, or change a setting
 Run the same command again. With no folders given, it reuses the settings of the last install:
@@ -35,6 +52,7 @@ To check everything after a trial, add ` -s -- --all` to the end of that line. R
 | `--threshold N` | 0.6 | an offset larger than this many seconds needs attention |
 | `--hours N` | 24 | how often to look for new or changed files |
 | `--skip NAME` | none | leave out a library by its folder name, for example `--skip Anime`; `--skip ""` brings it back |
+| `--bazarr PORT` | none | turn on the "Find another subtitle" button; `--bazarr ""` turns it off |
 | `--trial` | | check about 20 random videos; an existing trial list is kept |
 | `--trial-size N` | | start a new trial with N random videos that have no result yet; earlier results are kept |
 | `--also NAME` | | add a video to the trial, by any part of its folder or file name |

@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS subtitles (id INTEGER PRIMARY KEY,
   sub_path TEXT, codec TEXT, language TEXT, title TEXT, forced INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL,
   reason TEXT, message TEXT, offset_s REAL, drift_s REAL, max_offset_s REAL, confidence REAL, confidence_level TEXT);
 CREATE INDEX IF NOT EXISTS subtitles_file ON subtitles(file_id);
+CREATE TABLE IF NOT EXISTS replacements (id INTEGER PRIMARY KEY, path TEXT NOT NULL, sub_path TEXT NOT NULL,
+  state TEXT NOT NULL, result TEXT, message TEXT, requested_at TEXT NOT NULL, finished_at TEXT, undo TEXT);
 PRAGMA user_version = 1;
 """
 # Added after the first release; older results files get them at start.
@@ -27,6 +29,9 @@ STATE_COLUMNS = {"requested_at": "TEXT", "english_subtitles": "INTEGER", "rules"
 RULES = 3                                 # version of the checking rules, kept with each result
 CHANGED = ("unclear", "jump")             # results that rules newer than the kept ones may improve
 SUBTITLE_COLUMNS = {"jump_at_s": "REAL"}
+
+
+MAX_REPLACEMENTS = 10                     # waiting at once
 
 
 def now(plus=None):
@@ -134,3 +139,35 @@ class Store:
             for r in rows:
                 self.db.execute(f"INSERT INTO subtitles (file_id,{','.join(r)}) VALUES (?{',?' * len(r)})",
                                 (fid, *r.values()))
+
+    def add_replacement(self, path, sub_path):
+        """Someone asked for another subtitle. Ignored if one is under way for this video, or it is not in the results."""
+        with self.lock, self.db:
+            active = [r["path"] for r in self.db.execute("SELECT path FROM replacements WHERE state!='done'")]
+            known = self.db.execute("SELECT 1 FROM subtitles s JOIN files f ON f.id=s.file_id WHERE f.path=? AND "
+                                    "s.sub_path=? AND NOT s.forced", (path, sub_path)).fetchone()
+            if not known or path in active or len(active) >= MAX_REPLACEMENTS:
+                return False
+            self.db.execute("INSERT INTO replacements (path,sub_path,state,requested_at) VALUES (?,?,'waiting',?)",
+                            (path, sub_path, now()))
+            return True
+
+    def replacement(self, state):
+        """The oldest one in this state."""
+        with self.lock:
+            return self.db.execute("SELECT * FROM replacements WHERE state=? ORDER BY id LIMIT 1", (state,)).fetchone()
+
+    def update_replacement(self, rid, **kw):
+        if kw.get("state") == "done":
+            kw["finished_at"] = now()
+        with self.lock, self.db:
+            self.db.execute(f"UPDATE replacements SET {','.join(k + '=:' + k for k in kw)} WHERE id=:id", {**kw, "id": rid})
+
+    def undo(self, rid):
+        with self.lock:
+            return self.db.execute("SELECT undo FROM replacements WHERE id=?", (rid,)).fetchone()["undo"]
+
+    def kind(self, path):
+        with self.lock:
+            r = self.db.execute("SELECT kind FROM files WHERE path=?", (path,)).fetchone()
+            return r["kind"] if r else "movie"
