@@ -156,3 +156,18 @@ def test_replace_request(site, monkeypatch):
     db.commit()
     db.close()
     assert site("/api/replace", ask)[0] == 409
+
+
+def test_progress(site):
+    import sqlite3
+    db = sqlite3.connect(server.DB_PATH)
+    sample.build().backup(db)
+    got = site("/api/progress")[1]
+    assert [(v["title"], v["progress"]) for v in got["checking"]] == [("Sample Movie 147", 0.43), ("Sample Movie 148", None)]
+    assert "files" not in got and got["checking"] == site("/api/status")[1]["checking"]
+    for c in ("progress", "progress_at", "check_started_at"):                        # an older results file
+        db.execute(f"ALTER TABLE files DROP COLUMN {c}")
+    db.commit()
+    db.close()
+    server._cached.clear()
+    assert [v["progress"] for v in site("/api/progress")[1]["checking"]] == [None, None]

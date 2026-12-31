@@ -107,6 +107,27 @@ def test_picture_subtitles(lib):
     assert [abs(r["offset_s"] + 2) < 0.25 for r in rows] == [True, True]
 
 
+def test_progress(lib, tmp_path):
+    d, wav, lines = lib
+    write(d / "Prog.srt", srt(subtitles(lines, 1)))
+    ff("-i", wav, "-c:a", "flac", d / "Prog.mkv")
+    got = []
+    check(str(d / "Prog.mkv"), [str(d / "Prog.srt")], lambda total, part: got.append((total, part)))
+    parts = [p for _, p in got[1:]]
+    assert got[0][1] is None and parts[-1] == 1.0 and parts == sorted(parts) and len(parts) > 50
+    assert all(abs(t - 2700) < 1 for t, _ in got) and abs(parts[len(parts) // 2] - 0.5) < 0.05
+    st = Store(str(tmp_path))
+    st.add({"/movies/a.mkv": (describe("/movies/a.mkv", "/movies"), 1, 1, "")})
+    fid, row = st.take(True)["id"], lambda: st.db.execute("SELECT * FROM files").fetchone()
+    assert row()["check_started_at"] and row()["progress"] is None
+    app.reporter(st, fid)(100.0, 1.0)
+    assert (row()["duration_s"], row()["progress"]) == (100.0, 1.0) and row()["progress_at"]
+    st = Store(str(tmp_path))                                     # stopped halfway and started again
+    assert row()["status"] == "pending" and row()["progress"] is None and row()["check_started_at"] is None
+    st.finish(st.take(True)["id"], dict(duration_s=100, status="in_sync", reason=None, message=None), [])
+    assert row()["progress_at"] is None and row()["check_started_at"] is None
+
+
 def test_wrong_subtitles_are_not_called_in_sync(lib):
     d, wav, lines = lib
     _, other = movie(8, 45)

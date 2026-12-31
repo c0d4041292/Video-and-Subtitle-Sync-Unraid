@@ -15,7 +15,8 @@ CREATE TABLE files (
   size_bytes INTEGER NOT NULL, mtime REAL NOT NULL, subs_signature TEXT NOT NULL,
   duration_s REAL, status TEXT NOT NULL, reason TEXT, message TEXT, checked_at TEXT,
   kind TEXT NOT NULL DEFAULT 'movie', series TEXT, season INTEGER, episode INTEGER,
-  episode_end INTEGER, library TEXT, requested_at TEXT);
+  episode_end INTEGER, library TEXT, requested_at TEXT,
+  check_started_at TEXT, progress REAL, progress_at TEXT);
 CREATE TABLE subtitles (
   id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
   source TEXT NOT NULL, stream_index INTEGER, sub_path TEXT, codec TEXT, language TEXT,
@@ -91,8 +92,10 @@ def build():
         fid = add(f"Sample Movie {n + 1:03}", "in_sync", checked=ago(hours=1, minutes=n))
         subtitle(fid, "in_sync", None, None, source="embedded",
                  numbers=((n % 5 - 2) / 10, 0.0, (n % 5 - 2) / 10, 0.95, "high"))
-    add("Sample Movie 147", "checking")
-    add("Sample Movie 148", "checking")
+    for title, progress in (("Sample Movie 147", 0.43), ("Sample Movie 148", None)):
+        db.execute("UPDATE files SET duration_s = 6600, check_started_at = ?, progress = ?, progress_at = ? "
+                   "WHERE id = ?", (ago(seconds=95), progress, ago(seconds=2) if progress else None,
+                                    add(title, "checking")))
     for n in range(90):
         add(f"Sample Movie {n + 149:03}", "pending")
     db.execute("UPDATE files SET library = 'Movies'")

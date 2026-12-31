@@ -68,6 +68,15 @@ header { margin-bottom: 24px; }
 .searches ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; overflow-wrap: anywhere; }
 .replace p { margin-top: 10px; max-width: 70ch; }
 
+.now { margin-top: 26px; }
+.now h2 { font-size: 15px; font-weight: 650; margin: 0 0 8px; }
+.now ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; max-width: 620px; }
+.now .line { display: flex; justify-content: space-between; gap: 16px; overflow-wrap: anywhere; }
+.now .line .num { flex: none; }
+.meter { height: 6px; border-radius: 3px; background: var(--rest); margin: 6px 0 4px; overflow: hidden; }
+.meter i { display: block; height: 100%; width: 0; background: var(--focus); transition: width 1s linear; }
+@media (prefers-reduced-motion: reduce) { .meter i { transition: none; } }
+
 .tools { display: flex; justify-content: space-between; align-items: end; gap: 12px; flex-wrap: wrap;
   border-bottom: 1px solid var(--line); }
 .tabs { display: flex; gap: 22px; }
@@ -168,6 +177,7 @@ tr.episode > td:first-child { padding-left: 30px; }
       <div class="bar" id="bar" aria-hidden="true"></div>
       <dl class="counts num" id="counts"></dl>
       <div class="libs" id="libs"></div>
+      <div class="now" id="now" hidden><h2>Checking now</h2><ul id="now-list"></ul></div>
     </section>
 
     <section aria-label="Files">
@@ -201,7 +211,7 @@ tr.episode > td:first-child { padding-left: 30px; }
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-const REFRESH_MS = 15000, BUSY_MS = 4000, PAGE = 300, STALLED_S = 300, TRACK_S = 5;
+const REFRESH_MS = 15000, BUSY_MS = 4000, NOW_MS = 3000, STUCK_S = 180, PAGE = 300, STALLED_S = 300, TRACK_S = 5;
 const isSample = new URLSearchParams(location.search).get("sample") === "1";
 
 const PROBLEM = {
@@ -674,6 +684,63 @@ function renderProgress() {
   $("library").value = library;
 }
 
+/* ---- Checking now ---- */
+function length(s) {
+  const min = Math.floor(s / 60);
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
+}
+function nowText(v) {
+  const moved = v.progress_at || (v.progress == null ? v.started_at : null);
+  if (v.progress >= 1) return "Comparing the subtitles with the speech. This can take a minute.";
+  if (moved && secondsBetween(moved, data.now) > STUCK_S) return `No progress for ${span(secondsBetween(moved, data.now))}. The disk may be busy.`;
+  if (v.progress == null) return "Opening the file.";
+  return v.duration_s ? `${length(v.progress * v.duration_s)} of ${length(v.duration_s)} read.` : "Reading the file.";
+}
+/* Rows are kept between updates so that the bars slide instead of jumping. */
+function renderNow() {
+  const list = $("now-list");
+  $("now").hidden = !data.checking.length;
+  const rows = new Map([...list.children].map(li => [li.dataset.video, li]));
+  for (const v of data.checking) {
+    let li = rows.get(String(v.id));
+    if (!li) {
+      li = el("li", {}, el("div", { className: "line" }, el("strong", {}), el("span", { className: "num" })),
+        el("div", { className: "meter", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100" }, el("i", {})),
+        el("div", { className: "quiet num" }));
+      li.dataset.video = v.id;
+      list.append(li);
+    }
+    rows.delete(String(v.id));
+    const [line, meter, text] = li.children, pct = Math.floor((v.progress || 0) * 100);
+    line.children[0].textContent = v.title;
+    line.children[1].textContent = v.progress == null ? "" : pct + "%";
+    meter.setAttribute("aria-label", v.title);
+    meter.setAttribute("aria-valuenow", pct);
+    meter.children[0].style.width = pct + "%";
+    const status = nowText(v) + (v.started_at ? ` Started ${ago(v.started_at)}.` : "");
+    if (text.textContent !== status) text.textContent = status;
+  }
+  rows.forEach(li => li.remove());
+}
+
+let nowTimer;
+async function refreshNow() {
+  clearTimeout(nowTimer);
+  if (data && !data.error && data.scan?.state === "checking" && !document.hidden) {
+    try {
+      const got = await getJson("/api/progress" + (isSample ? "?sample=1" : ""));
+      if (!got.error) {
+        const finished = got.last_checked !== data.last_checked;
+        data.checking = got.checking; data.now = got.now;
+        renderNow();
+        if (finished) await refresh();  // counts and lists changed too
+      }
+    } catch (e) { console.error(e); }  // refresh() reports lost contact
+  }
+  clearTimeout(nowTimer);
+  nowTimer = setTimeout(refreshNow, NOW_MS);
+}
+
 function scanLine() {
   const s = data.scan;
   if (!s) return "No scan has started yet.";
@@ -682,8 +749,7 @@ function scanLine() {
 function scanState(s) {
   if (s.state === "listing") return "Looking for videos. The total is still growing.";
   if (s.state === "checking") {
-    const now = data.checking.length ? ` Now checking ${data.checking.join(", ")}.` : "";
-    return `Scan started ${s.started_at ? ago(s.started_at) : "recently"}.${now}`;
+    return `Scan started ${s.started_at ? ago(s.started_at) : "recently"}.`;
   }
   return (s.finished_at ? `Last scan finished ${ago(s.finished_at)}.` : "The checker is idle.")
     + (s.next_scan_at ? ` Next scan ${localTime(s.next_scan_at)}.` : "");
@@ -712,7 +778,7 @@ function render() {
   data.files.forEach(f => f.worst = worst(f));
   $("scan").textContent = scanLine();
   showAlert(alertText());
-  renderProgress(); renderSearches(); renderView();
+  renderProgress(); renderNow(); renderSearches(); renderView();
   if (!$("head").children.length) renderHead();
   const tabFocused = $("tabs").contains(document.activeElement);
   renderTabs();
@@ -749,7 +815,8 @@ $("rows").addEventListener("click", e => {
 });
 $("library").addEventListener("change", e => { library = e.target.value; limit = PAGE; renderTabs(); renderRows(); });
 $("find").addEventListener("input", () => { limit = PAGE; if (data && !data.error) renderView(); });
-refresh();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshNow(); });
+refresh().then(refreshNow);
 </script>
 </body>
 </html>
