@@ -14,7 +14,7 @@ import pytest
 
 sys.path[:0] = [os.path.dirname(__file__), os.path.dirname(os.path.dirname(__file__))]
 from make_samples import movie, srt, subtitles
-from subsync import config, media, saved, store
+from subsync import config, media, mkv, saved, store
 from subsync import __main__ as app
 from subsync.align import STEP, cue_signal
 from subsync.check import _ext_tags, check, externals, judge, summary
@@ -200,13 +200,52 @@ def test_saved_speech_has_a_limit(tmp_path, monkeypatch):
     assert np.abs(saved.load(str(tmp_path / "3"), dict(index=0)) - noise).max() <= 0.51 / saved.LEVELS
 
 
-def test_quick_is_full_when_subtitles_are_inside(lib):
+def test_quick_check_of_subtitles_inside(lib, tmp_path):
     d, wav, lines = lib
-    s = write(d / "in.srt", srt(subtitles(lines, 1)))
-    ff("-i", wav, "-i", s, "-map", 0, "-map", 1, "-c:a", "flac", d / "In.mkv")
-    cols, _ = check(str(d / "In.mkv"), [], None, True)
-    assert (cols["status"], cols["check_type"], cols["full_reason"]) == ("in_sync", "full", "embedded")
-    assert check(str(d / "In.mkv"), [])[0]["full_reason"] is None
+    good, late = write(tmp_path / "a.srt", srt(subtitles(lines, 1))), write(tmp_path / "b.srt", srt(subtitles(lines, 2, offset=3)))
+    ff("-i", good, tmp_path / "a.ass")
+
+    def make(name, *extra):
+        ff("-i", wav, "-i", good, "-i", late, "-i", tmp_path / "a.ass", "-map", 0, "-map", 1, "-map", 2, "-map", 3, "-c", "copy",
+           "-c:a", "flac", "-metadata:s:s:0", "language=cze", "-metadata:s:s:1", "language=eng", *extra, tmp_path / name)
+        return str(tmp_path / name)
+    m = make("In.mkv")
+    cols, rows = check(m, [], None, True)
+    assert (cols["check_type"], cols["full_reason"], cols["reason"], cols["english_subtitles"]) == ("quick", None, "offset", 2)
+    assert [r["stream_index"] for r in rows] == [2, 3] and abs(rows[0]["offset_s"] - 3) < 0.25 and rows[1]["status"] == "in_sync"
+    full, _ = check(m, [])
+    assert (full["check_type"], full["full_reason"], full["reason"]) == ("full", None, "offset")
+    no_index = tmp_path / "Bare.mkv"
+    no_index.write_bytes(open(m, "rb").read().replace(b"\x1c\x53\xbb\x6b", b"\x1c\x53\xbb\x6c"))
+    cols, _ = check(str(no_index), [], None, True)
+    assert (cols["check_type"], cols["full_reason"], cols["reason"]) == ("full", "embedded", "offset")
+
+    # The index gives the same lines as reading everything.
+    streams = media.probe(m)["streams"]
+    tracks = [s for s in streams if s["codec_type"] == "subtitle"]
+    want = media.read(m, tracks, streams[0], str(tmp_path))[1]
+    got = media.indexed_cues(m, tracks, tracks)
+    assert got.keys() == want.keys() and all(np.allclose(got[k], want[k], atol=0.02) for k in want)
+
+
+def test_a_damaged_index_is_noticed(lib, tmp_path):
+    d, wav, lines = lib
+    s = write(tmp_path / "s.srt", srt(subtitles(lines[:60], 1)))
+    ff("-t", 200, "-i", wav, "-i", s, "-map", 0, "-map", 1, "-c:a", "libopus", "-b:a", "16k", "-c:s", "copy", tmp_path / "x.mkv")
+    data, rng = (tmp_path / "x.mkv").read_bytes(), np.random.default_rng(1)
+    assert len(mkv.lines(tmp_path / "x.mkv", [0], 1)[0]) > 50
+    unusable = 0
+    for n in range(600):
+        b = bytearray(data)
+        area = (0, 1500) if n % 2 else (len(b) - 3000, len(b))    # the headers, and the index at the end
+        for i in rng.integers(*area, 6):
+            b[i] = rng.integers(256)
+        (tmp_path / "y.mkv").write_bytes(b if n % 10 else b[:rng.integers(len(b))])
+        try:
+            mkv.lines(tmp_path / "y.mkv", [0], 1)
+        except mkv.Unusable:                                      # and nothing else
+            unusable += 1
+    assert unusable > 100
 
 
 def test_wrong_subtitles_are_not_called_in_sync(lib):

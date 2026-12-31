@@ -122,6 +122,19 @@ def judge(speech, cues, row, spans=None):
     return dict(row, reason="offset", message=f"The subtitles are {_secs(r.offset_s)} {_side(r.offset_s)}.")
 
 
+def _embedded_rows(streams, cues):
+    out = []
+    for s in streams:
+        if cues.get(s["index"], []) is None:
+            continue                              # the words turned out not to be English
+        tags = s.get("tags", {})
+        out.append((dict(source="embedded", stream_index=s["index"], sub_path=None, codec=s.get("codec_name"),
+                         language=tags.get("language"), title=tags.get("title"),
+                         forced=int(bool(s["disposition"].get("forced"))), unsupported=s["index"] not in cues),
+                    cues.get(s["index"], [])))
+    return out
+
+
 def _external_rows(external):
     out = []
     for p, lang, forced in external:
@@ -135,9 +148,9 @@ def _external_rows(external):
     return out
 
 
-def _quick(path, audio, external, duration, report):
+def _quick(path, audio, external, inside, duration, report):
     """Rows from listening to parts of the file and None, or None and why that did not settle it."""
-    pairs = _external_rows(external)
+    pairs = inside + _external_rows(external)
     enough = [found for _, found in pairs if len(found) >= config.MIN_CUES]
     if not enough:
         return [judge(None, found, row) for row, found in pairs], None      # nothing to compare, so nothing to read
@@ -154,11 +167,11 @@ def _quick(path, audio, external, duration, report):
 def check(path, subs, report=None, quick=False):
     """Returns (file columns, [subtitle rows]).
 
-    quick reads only parts of the file. It needs separate subtitle files, because finding the ones inside a video means
-    reading all of it, and it turns into a full check whenever the parts do not give a clear answer.
+    quick reads only parts of the file. Subtitles inside the video are found through its index. It turns into a full check
+    when there is no such index, or when the parts do not give a clear answer.
     report, if given, is called with (length in seconds, fraction read, 'quick' or 'full', full_reason); the fraction is
     None until audio arrives. full_reason says why a quick check became a full one: 'embedded' (subtitles inside the
-    video), 'unsure' (no clear answer from the parts), 'no_parts' (the file cannot be read in parts) or 'kept' (what was
+    video, and no index to find them with), 'unsure' (no clear answer from the parts), 'no_parts' (the file cannot be read in parts) or 'kept' (what was
     heard in an earlier full check is used again)."""
     info = media.probe(path)
     streams = info.get("streams", [])
@@ -184,10 +197,12 @@ def check(path, subs, report=None, quick=False):
         if report and duration:
             report(duration, part, kind, base["full_reason"])
 
-    quick = quick and not embedded
+    first = float(info["format"].get("start_time") or 0)
+    inside = media.indexed_cues(path, tracks, embedded, first) if quick and embedded else {}
+    quick = quick and inside is not None
     base["check_type"] = "quick" if quick else "full"
     if asked and not quick:
-        base["full_reason"] = "embedded" if embedded else "no_parts"
+        base["full_reason"] = "embedded" if inside is None else "no_parts"
     tell(None, base["check_type"])
     speech = None if embedded else saved.load(path, audio)
     if speech is not None and not complete(speech, duration):
@@ -196,9 +211,9 @@ def check(path, subs, report=None, quick=False):
         base.update(check_type="full", full_reason="kept" if asked else None)
         quick = False
     if quick:
-        rows, why = _quick(path, audio, external, duration, lambda s: tell(min(s / duration, 0.999), "quick"))
-        if rows:
-            return dict(base, **summary(rows)), rows
+        rows, why = _quick(path, audio, external, _embedded_rows(embedded, inside), duration, lambda s: tell(min(s / duration, 0.999), "quick"))
+        if rows is not None:
+            return none if not rows else dict(base, **summary(rows)), rows
         base.update(check_type="full", full_reason=why)
         tell(None)
     read, cues = speech is None, {}
@@ -209,16 +224,7 @@ def check(path, subs, report=None, quick=False):
     if not complete(speech, duration):
         return dict(base, reason="read_error", message="The audio stops well before the end of the file."), []
 
-    rows = []
-    for s in embedded:
-        if cues.get(s["index"], []) is None:
-            continue                              # the words turned out not to be English
-        tags = s.get("tags", {})
-        rows.append(judge(speech, cues.get(s["index"], []), dict(
-            source="embedded", stream_index=s["index"], sub_path=None, codec=s.get("codec_name"),
-            language=tags.get("language"), title=tags.get("title"), forced=int(bool(s["disposition"].get("forced"))),
-            unsupported=s["index"] not in cues)))
-    rows += [judge(speech, found, row) for row, found in _external_rows(external)]
+    rows = [judge(speech, found, row) for row, found in _embedded_rows(embedded, cues) + _external_rows(external)]
     if not rows:
         return none
     result = summary(rows)
