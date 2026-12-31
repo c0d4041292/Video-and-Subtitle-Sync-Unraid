@@ -67,6 +67,10 @@ header { margin-bottom: 24px; }
 .searches { margin-bottom: 28px; }
 .searches h2 { font-size: 15px; font-weight: 650; margin: 0 0 6px; }
 .searches ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; overflow-wrap: anywhere; }
+#search-auto { margin-top: 6px; }
+.replace.buttons { display: flex; align-items: center; margin-top: 10px; }
+.detail .replace.buttons .act { margin-top: 0; }
+.act.off:disabled { background: var(--hover); border-color: var(--line); cursor: not-allowed; }
 .replace p { margin-top: 10px; max-width: 70ch; }
 
 .buttons { display: inline-flex; flex-wrap: wrap; gap: 6px; }
@@ -182,9 +186,10 @@ tr.episode > td:first-child { padding-left: 30px; }
   </header>
 
   <div id="results" hidden>
-    <section id="searches" class="searches" aria-label="New subtitles from Bazarr" hidden>
-      <h2>New subtitles from Bazarr</h2>
+    <section id="searches" class="searches" aria-label="Subtitle fixes" hidden>
+      <h2>Subtitle fixes</h2>
       <ul id="search-list"></ul>
+      <p class="quiet" id="search-auto" hidden></p>
     </section>
     <section class="progress" aria-label="Overall progress">
       <p class="headline"><b class="num" id="percent"></b><span id="summary"></span></p>
@@ -454,39 +459,57 @@ function subtitleItem(s, file) {
 const running = path => data.replacements?.find(r => r.path === path && r.state !== "done");
 const replaceBusy = () => !!(data?.replace_waiting?.length || data?.replacements?.some(r => r.state !== "done"));
 
+const FIXES = {
+  search: { label: "Find another subtitle", yes: "Yes, replace it", busy: "Searching",
+    text: "Bazarr will delete this subtitle file, stop using that download, and look for another one. Up to three are tried. "
+      + "A copy of this one is saved first, and it is put back if none is better." },
+  sync: { label: "Sync SRT", yes: "Yes, sync it", busy: "Syncing",
+    text: "This changes the times in the subtitle file so that they match the speech. The wording stays the same, but lines "
+      + "from a scene that this video doesn't have may be left out. A copy is saved first, and the file is only changed if the result is in sync." },
+  delete: { label: "Delete SRT", yes: "Yes, delete it", busy: "Deleting",
+    text: "Bazarr will delete this subtitle file and stop using that download. It may then download a different one. "
+      + "A copy is saved in the app's data folder." },
+};
 function replaceControl(s, file) {
   if (!data.can_replace || s.source !== "external" || s.forced || s.status === "in_sync" || !/\.srt$/i.test(s.sub_path || "")) return null;
-  const id = "replace:" + s.sub_path;
-  const active = running(file.path);
-  if (active || data.replace_waiting.includes(file.path))
-    return el("div", { className: "replace" }, el("button", { className: "act", disabled: true }, active && active.state !== "waiting" ? "Searching" : "Queued"));
+  const active = running(file.path), waiting = data.replace_waiting.includes(file.path), offer = data.offers?.[s.sub_path];
+  const kinds = ["search", ...(FIXES[offer] && offer !== "search" ? [offer] : [])];
+  const id = kind => `fix:${kind}:${s.sub_path}`;
   const show = to => { replacing = to; renderRows(); };
-  if (replacing !== s.sub_path)
-    return el("div", { className: "replace" }, el("button", { className: "act", "data-id": id, onclick: () => show(s.sub_path) }, "Find another subtitle"));
-  const yes = el("button", { className: "act", "data-id": id + ":yes" }, "Yes, replace it");
+  if (active || waiting) {
+    const now = active && active.state !== "waiting" ? active.action || "search" : "";
+    return el("div", { className: "replace buttons" }, ...[...new Set([...kinds, ...(now ? [now] : [])])].map(k =>
+      el("button", { className: "act off", disabled: true }, k === now ? FIXES[k].busy : FIXES[k].label)),
+      now ? null : el("span", { className: "quiet" }, "Queued"));
+  }
+  const chosen = kinds.find(k => replacing === id(k));
+  if (!chosen) return el("div", { className: "replace buttons" }, ...kinds.map(k =>
+    el("button", { className: "act", "data-id": id(k), onclick: () => show(id(k)) }, FIXES[k].label)));
+  const yes = el("button", { className: "act", "data-id": id(chosen) + ":yes" }, FIXES[chosen].yes);
   yes.addEventListener("click", async () => {
     yes.disabled = true;
     try {
       const got = await getJson("/api/replace", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: file.path, sub_path: s.sub_path }) });
+        body: JSON.stringify({ path: file.path, sub_path: s.sub_path, action: chosen }) });
       data.replace_waiting = got.replace_waiting; replacing = "";
       renderRows();
       schedule(BUSY_MS);
     } catch (err) { yes.disabled = false; showAlert(err.message); }
   });
-  return el("div", { className: "replace" },
-    el("p", {}, "Bazarr will delete this subtitle file, stop using that download, and look for another one. "
-      + "Up to three are tried. A copy of this one is saved first, and it is put back if none is better."),
-    yes, " ", el("button", { className: "act", "data-id": id, onclick: () => show("") }, "Cancel"));
+  return el("div", { className: "replace" }, el("p", {}, FIXES[chosen].text),
+    yes, " ", el("button", { className: "act", "data-id": id(chosen), onclick: () => show("") }, "Cancel"));
 }
 
-const SEARCH_STATE = { waiting: "Waiting for its turn.", working: "Searching.", restoring: "Putting the subtitle back." };
+const SEARCH_STATE = { waiting: "Waiting for its turn.", working: "Working on it.", restoring: "Putting the subtitle back." };
 function renderSearches() {
-  const list = data.replacements || [];
-  $("searches").hidden = !list.length;
+  const list = data.replacements || [], auto = data.can_replace ? data.auto_search : null;
+  $("searches").hidden = !list.length && !auto?.waiting;
   $("search-list").replaceChildren(...list.slice(0, 10).map(r => el("li", {},
     el("strong", {}, r.title || r.path.split("/").at(-1)), " ", r.message || SEARCH_STATE[r.state] || "",
-    r.finished_at ? el("span", { className: "quiet" }, " " + ago(r.finished_at)) : null)));
+    el("span", { className: "quiet" }, (r.auto ? " Automatic search." : "") + (r.finished_at ? " " + ago(r.finished_at) : "")))));
+  $("search-auto").hidden = !auto?.waiting;
+  $("search-auto").textContent = auto?.waiting ? `${plural(auto.waiting, "more flagged subtitle")} will be searched for automatically.`
+    + (auto.next_at ? ` Next one: ${localTime(auto.next_at)}.` : "") : "";
 }
 
 async function getJson(url, options) {

@@ -156,7 +156,7 @@ def request_check(path, check_type):
     leave("requests", {"path": path, "type": check_type})
 
 
-# ---- Having Bazarr find another subtitle ----
+# ---- Having Bazarr find another subtitle, or save or delete one ----
 
 _replace_lock = threading.Lock()
 
@@ -166,8 +166,11 @@ def can_replace():
     return bool(os.environ.get("BAZARR_URL")) and os.path.exists(os.path.join(CONFIG_DIR, "bazarr-key"))
 
 
-def request_replacement(path, sub_path, subtitle, active):
-    """subtitle: its row in the results, or None. active: videos the checker is already doing this for."""
+def request_replacement(path, sub_path, action, subtitle, active, offer):
+    """subtitle: its row in the results, or None. active: videos the checker is already doing this for.
+    offer: 'sync' or 'delete' if the page offers that for this subtitle, else None."""
+    if action not in ("search", "sync", "delete"):
+        raise BrowseError(400, "That is not something this page can do.")
     if not isinstance(path, str) or not isinstance(sub_path, str) or not path or not sub_path:
         raise BrowseError(400, "No subtitle was given.")
     allowed(path)
@@ -177,11 +180,13 @@ def request_replacement(path, sub_path, subtitle, active):
     if not subtitle or subtitle["forced"] or not sub_path.lower().endswith(".srt"):
         raise BrowseError(404, "That subtitle is not in the results, or cannot be replaced.")
     if subtitle["status"] == "in_sync":
-        raise BrowseError(409, "That subtitle is in sync, so it will not be replaced.")
+        raise BrowseError(409, "That subtitle is in sync, so it will not be changed.")
+    if action != "search" and action != offer:
+        raise BrowseError(409, "That is not possible for this subtitle right now. Reload the page.")
     with _replace_lock:                           # so that two quick presses count once
         busy = set(active) | {d["path"] for d in left("replace-requests")}
         if path in busy:
             return
         if len(busy) >= MAX_REPLACING:
-            raise BrowseError(429, "Too many searches are already waiting. Try again once some have finished.")
-        leave("replace-requests", {"path": path, "sub_path": sub_path})
+            raise BrowseError(429, "Too many subtitles are already waiting. Try again once some have finished.")
+        leave("replace-requests", {"path": path, "sub_path": sub_path, "action": action})

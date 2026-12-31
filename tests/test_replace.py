@@ -12,7 +12,7 @@ import pytest
 
 sys.path[:0] = [os.path.dirname(__file__), os.path.dirname(os.path.dirname(__file__))]
 from make_samples import srt, subtitles
-from subsync import bazarr, replace
+from subsync import bazarr, media, replace
 from subsync.align import STEP
 from subsync.store import Store
 
@@ -106,6 +106,8 @@ class Stand:
             os.unlink(self.real(self.sub))
             self.download()
             self.job("Downloaded missing subtitles for Film (2001)")
+        elif what == "DELETE movies/subtitles":
+            os.unlink(self.real(self.sub))
         elif what == "PATCH movies/subtitles":
             self.download()
             self.job("Searched EN for Film")
@@ -153,10 +155,10 @@ def film(tmp_path, monkeypatch):
         monkeypatch.setenv("BAZARR_URL", f"http://127.0.0.1:{stands[-1].httpd.server_port}")
         return stands[-1]
 
-    def press():
+    def press(action="search"):
         os.makedirs(replace.FOLDER, exist_ok=True)
         with open(os.path.join(replace.FOLDER, "a.json"), "w") as f:
-            json.dump(dict(path=str(video), sub_path=str(sub)), f)
+            json.dump(dict(path=str(video), sub_path=str(sub), action=action), f)
         worker.take_in()
         return store.replacement("waiting")
 
@@ -249,6 +251,98 @@ def test_nothing_is_touched(film, change, monkeypatch):
     assert film.last()["state"] == "done" and film.last()["result"] == ("kept" if change == "synced" else "failed")
     assert "othing was changed" in film.last()["message"] and "127.0.0.1" not in film.last()["message"]
     assert not any(x.split()[0] != "GET" for x in stand.log)
+
+
+def starts(p):
+    return np.array([a for a, _ in media.read_external(str(p))])
+
+
+@pytest.mark.parametrize("shift", [dict(offset=-20), dict(speed=1.086), dict(cuts=[(1200, 40)]), dict(cuts=[(1500, -4)])])
+def test_sync(film, shift):
+    stand = film.start([])
+    film.sub.write_text(text(1, **shift))
+    film.worker.one(film.press("sync"))
+    r = film.last()
+    assert r["result"] == "synced" and len(json.loads(r["seen"])) == 2 and "PATCH movies/subtitles" not in stand.log
+    (film.sub.parent / "right.srt").write_text(text(1))
+    now, right = starts(film.sub), starts(film.sub.parent / "right.srt")
+    off = np.array([np.abs(right - t).min() for t in now])
+    assert len(right) - len(now) <= 1 and np.median(off) < 0.2 and np.sum(off > 0.7) <= 2 and list(now) == sorted(now)
+
+
+def test_sync_of_another_film(film):
+    stand = film.start([])
+    film.sub.write_text(srt(subtitles([(a * 0.7 + 7 * np.sin(a), a * 0.7 + 7 * np.sin(a) + 2) for a, _ in LINES[5:]], 1)))
+    old = film.sub.read_bytes()
+    film.worker.one(film.press("sync"))
+    assert film.last()["result"] == "no_fix" and film.sub.read_bytes() == old
+    assert not any(x.split()[0] != "GET" for x in stand.log)
+
+
+def test_missing_scene():
+    """Lines of a scene that the video does not have are left out; everything else stays, in order."""
+    block = "{}\n00:00:{:02},000 --> 00:00:{:02},000\nLine {}\n\n"
+    old = "".join(block.format(i, i * 4, i * 4 + 3, i) for i in range(1, 11))
+    new = media.map_srt(old, lambda a, b: (a, b) if a < 20 else (a - 8, b - 8))
+    got = media.tidy_srt(new, old)
+    s = [a for a, _ in media._times(got)[1]]
+    assert s == sorted(s) and len(s) >= 8 and got.count("\n\n") == len(s)
+
+
+def test_delete(film):
+    stand, old = film.start([]), film.sub.read_bytes()
+    film.worker.one(film.press("delete"))
+    r = film.last()
+    assert r["result"] == "deleted" and not film.sub.exists() and stand.history[0]["blacklisted"]
+    copy = os.path.join(replace.config.CONFIG_DIR, r["message"].split("data folder: ")[1].rstrip("."))
+    assert open(copy, "rb").read() == old
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_delete_with_another_on_offer(film, known):
+    film.start([("a", text(2, offset=9))], known=known)
+    film.worker.one(film.press("delete"))
+    assert film.last()["result"] == "deleted" and film.sub.exists() == known
+
+
+def test_automatic_search(film, monkeypatch):
+    stand = film.start([("a", text(2, offset=9))])
+    film.worker.automatic()
+    r = film.store.replacement("waiting")
+    assert r["auto"] == 1
+    film.worker.one(r)
+    assert film.last()["result"] == "kept"
+
+    def flag():
+        fid = film.store.db.execute("SELECT id FROM files").fetchone()[0]
+        film.store.db.execute("UPDATE files SET subs_signature=? WHERE id=?", (str(os.stat(film.sub).st_mtime_ns), fid))
+        film.store.finish(fid, dict(duration_s=1, status="needs_attention", reason="offset", message="x"),
+                          [dict(source="external", sub_path=str(film.sub), forced=0, status="needs_attention")])
+
+    def waiting():
+        film.worker.automatic()
+        return film.store.db.execute("SELECT waiting FROM auto_search").fetchone()[0], film.store.replacement("waiting")
+    flag()
+    assert waiting() == (0, None)                                    # the same subtitle is not searched for twice
+    film.sub.write_text(text(2, offset=9))
+    flag()
+    assert waiting() == (0, None)                                    # nor one that was tried and rejected
+    film.sub.write_text(text(6, offset=5))
+    flag()
+    assert waiting() == (1, None)                                    # a new one is, but not straight away
+    film.store.db.execute("UPDATE replacements SET requested_at='2020-01-01T00:00:00Z'")
+    monkeypatch.setattr(replace.config, "AUTO_SEARCHES", 0)
+    assert waiting() == (0, None)
+    monkeypatch.setattr(replace.config, "AUTO_SEARCHES", 10)
+    assert waiting()[1]["auto"] == 1
+    monkeypatch.setenv("BAZARR_URL", "http://127.0.0.1:9")
+    film.worker.one(film.store.replacement("waiting"))               # Bazarr is down: later, not never
+    film.store.db.execute("UPDATE replacements SET requested_at='2020-01-01T00:00:00Z'")
+    flag()
+    assert waiting() == (1, None)
+    film.worker.auto_after = 0
+    assert waiting()[1]["auto"] == 1
+    assert len(stand.offers) == 0
 
 
 def test_requests_are_checked(film):

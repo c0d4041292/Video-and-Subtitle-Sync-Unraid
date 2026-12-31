@@ -125,17 +125,17 @@ def test_replace_request(site, monkeypatch):
     db.execute("DELETE FROM subtitles WHERE file_id=1")
     db.execute("INSERT INTO subtitles (file_id,source,sub_path,forced,status) VALUES (1,'external',?,0,'needs_attention')", (sub,))
     db.commit()
-    ask = {"path": path, "sub_path": sub}
+    ask = {"path": path, "sub_path": sub, "action": "search"}
     waiting = site.root / "config" / "replace-requests"
 
     assert site("/api/replace", ask)[0] == 409 and site("/api/status")[1]["can_replace"] is False        # not set up
     (site.root / "config" / "bazarr-key").write_text("very-secret")
     monkeypatch.setenv("BAZARR_URL", "http://hidden.example:6767")
     assert site("/api/replace", ask, kind="text/plain")[0] == 415
-    for body in ({}, {"path": path}, {"path": path, "sub_path": 5}, {"path": "", "sub_path": sub}):
+    for body in ({}, {"path": path}, {**ask, "sub_path": 5}, {**ask, "path": ""}, {**ask, "action": "x"}):
         assert site("/api/replace", body)[0] == 400, body
-    assert site("/api/replace", {"path": path, "sub_path": "/etc/passwd"})[0] == 403
-    assert site("/api/replace", {"path": path, "sub_path": folder + "/other.srt"})[0] == 404
+    assert site("/api/replace", {**ask, "sub_path": "/etc/passwd"})[0] == 403
+    assert site("/api/replace", {**ask, "sub_path": folder + "/other.srt"})[0] == 404
     assert not waiting.exists()
 
     for _ in range(3):                                                               # repeated presses count once
@@ -155,6 +155,20 @@ def test_replace_request(site, monkeypatch):
     assert status["can_replace"] is True and [r["path"] for r in status["replacements"]] == [path]
     assert not any(x in json.dumps(status) for x in ("very-secret", "hidden.example", "internal"))
 
+    db.execute("DELETE FROM replacements")
+    for c in ("action", "now_path"):
+        if c not in [r[1] for r in db.execute("PRAGMA table_info(replacements)")]:
+            db.execute(f"ALTER TABLE replacements ADD COLUMN {c} TEXT")
+    for action, result, offer in (("search", "failed", None), ("search", "kept", "sync"), ("sync", "failed", "sync"),
+                                  ("sync", "no_fix", "delete"), ("search", "kept", "delete"), ("search", "replaced", "sync")):
+        db.execute("INSERT INTO replacements (path,sub_path,state,action,result) VALUES (?,?,'done',?,?)", (path, sub, action, result))
+        db.commit()
+        server._cached.clear()
+        assert site("/api/status")[1]["offers"].get(sub) == offer
+        for a in ("sync", "delete"):
+            assert site("/api/replace", {**ask, "action": a})[0] == (200 if a == offer else 409)
+            for f in waiting.iterdir():
+                f.unlink()
     db.execute("DELETE FROM replacements")
     db.execute("UPDATE subtitles SET status='in_sync' WHERE file_id=1")
     db.commit()

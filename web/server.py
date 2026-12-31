@@ -102,7 +102,7 @@ def read_results(db):
         "requested": db.execute(
             f"SELECT COUNT(*) FROM files WHERE {col['requested_at']} IS NOT NULL").fetchone()[0],
         "files": files_with(db, col, ("needs_attention", "could_not_check")),
-        "replacements": read_replacements(db),
+        **read_replacements(db),
     }
 
 
@@ -148,22 +148,48 @@ def read_folder(db, folder):
     return entries
 
 
+def has_table(db, name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (name,)).fetchone()
+
+
 def read_replacements(db):
-    """Searches for another subtitle that are under way or ended in the last day, newest first."""
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'replacements'").fetchone():
-        return []
-    return [dict(r) for r in db.execute(
-        "SELECT r.path, r.sub_path, r.state, r.result, r.message, r.finished_at, f.title FROM replacements r "
-        "LEFT JOIN files f ON f.path = r.path WHERE r.state != 'done' "
+    """Work on subtitles: what is under way or ended in the last day, newest first, what can be done next for each
+    subtitle, and the state of the automatic search."""
+    out = {"replacements": [], "offers": {}, "auto_search": None}
+    if not has_table(db, "replacements"):
+        return out
+    present = {r["name"] for r in db.execute("PRAGMA table_info(replacements)")}
+    action, auto, now_path = (c if c in present else d for c, d in (
+        ("action", "'search'"), ("auto", "0"), ("now_path", "NULL")))
+    for r in db.execute(f"SELECT sub_path, result, {action} AS action, {now_path} AS now_path FROM replacements "
+                        "WHERE state = 'done' ORDER BY id"):
+        for p in {r["sub_path"], r["now_path"]} - {None}:
+            if r["action"] == "delete":
+                if r["result"] == "deleted":
+                    out["offers"].pop(p, None)
+            elif r["result"] == "no_fix":
+                out["offers"][p] = "delete"
+            elif r["result"] == "kept":
+                out["offers"].setdefault(p, "sync")
+            elif r["result"] in ("replaced", "synced"):
+                out["offers"][p] = "sync"
+    out["replacements"] = [dict(r) for r in db.execute(
+        f"SELECT r.path, r.sub_path, r.state, r.result, r.message, r.finished_at, {action} AS action, {auto} AS auto, "
+        "f.title FROM replacements r LEFT JOIN files f ON f.path = r.path WHERE r.state != 'done' "
         "OR r.finished_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day') ORDER BY r.id DESC")]
+    if has_table(db, "auto_search"):
+        r = db.execute("SELECT waiting, next_at FROM auto_search").fetchone()
+        out["auto_search"] = dict(r) if r else None
+    return out
 
 
 def read_subtitle(db, path, sub_path):
-    """The subtitle's status, and which videos are already having theirs replaced."""
+    """The subtitle's status, which videos already have work under way, and what the page offers for this subtitle."""
     start_reading(db)
     r = db.execute("SELECT s.status, s.forced FROM subtitles s JOIN files f ON f.id = s.file_id "
                    "WHERE f.path = ? AND s.sub_path = ?", (path, sub_path)).fetchone()
-    return r, [x["path"] for x in read_replacements(db) if x["state"] != "done"]
+    work = read_replacements(db)
+    return r, [x["path"] for x in work["replacements"] if x["state"] != "done"], work["offers"].get(sub_path)
 
 
 def load_sample(read):
@@ -274,18 +300,18 @@ def ask_for_settings(body):
 
 def ask_for_replacement(body):
     path, sub_path = body["path"], body["sub_path"]
-    subtitle, active = None, []
+    subtitle, active, offer = None, [], None
     if isinstance(path, str) and isinstance(sub_path, str):
         try:
             with _read_lock:
-                subtitle, active = load_live(lambda db: read_subtitle(db, path, sub_path))
+                subtitle, active, offer = load_live(lambda db: read_subtitle(db, path, sub_path))
         except (ResultsError, sqlite3.Error, OSError):
             raise media.BrowseError(503, "The results could not be read just now. Try again in a moment.")
-    media.request_replacement(path, sub_path, subtitle, active)
+    media.request_replacement(path, sub_path, body["action"], subtitle, active, offer)
     return {"replace_waiting": [d["path"] for d in media.left("replace-requests")]}
 
 
-ACTIONS = {"/api/check": (ask_for_check, ("path", "type")), "/api/replace": (ask_for_replacement, ("path", "sub_path")),
+ACTIONS = {"/api/check": (ask_for_check, ("path", "type")), "/api/replace": (ask_for_replacement, ("path", "sub_path", "action")),
            "/api/settings": (ask_for_settings, ("default_check",))}
 
 
