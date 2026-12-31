@@ -69,14 +69,15 @@ class Vad:
         return p.reshape(-1)
 
 
-def read(path, subs, audio, tmp):
+def read(path, subs, audio, tmp, report=None):
     """One pass over the file: returns speech probabilities and {stream index: cues}.
 
-    A text track with no language given that turns out not to be English gets None instead of cues."""
+    A text track with no language given that turns out not to be English gets None instead of cues.
+    report, if given, is called with the seconds of audio read so far."""
     text = [s for s in subs if s.get("codec_name") in TEXT_CODECS]
     image = [s for s in subs if s.get("codec_name") in IMAGE_CODECS]
     try:
-        speech = _pass(path, audio, text, image, tmp)
+        speech = _pass(path, audio, text, image, tmp, report)
     except ReadError as e:
         if not subs:
             raise
@@ -85,7 +86,7 @@ def read(path, subs, audio, tmp):
         for f in os.listdir(tmp):
             os.unlink(os.path.join(tmp, f))
         text, image = [], []
-        speech = _pass(path, audio, text, image, tmp)
+        speech = _pass(path, audio, text, image, tmp, report)
     cues = {}
     for s in text:
         f = os.path.join(tmp, f"{s['index']}.srt")
@@ -97,7 +98,7 @@ def read(path, subs, audio, tmp):
     return speech, cues
 
 
-def _pass(path, audio, text, image, tmp):
+def _pass(path, audio, text, image, tmp, report=None):
     # In surround sound the centre speaker carries the dialogue.
     centre = "FC" if audio.get("channels", 0) >= 5 else None
     af = "pan=mono|c0=0.7*FC+0.15*FL+0.15*FR," if centre else ""
@@ -111,7 +112,7 @@ def _pass(path, audio, text, image, tmp):
         for s in image:
             cmd += ["-map", f"0:{s['index']}"]
         cmd += ["-c", "copy", "-f", "matroska", os.path.join(tmp, "image.mks")]
-    vad, out, chunk = Vad(), [], 512 * 1000 * 2
+    vad, out, chunk, done = Vad(), [], 512 * 1000 * 2, 0
     with tempfile.TemporaryFile() as err:
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err)
         try:
@@ -122,6 +123,9 @@ def _pass(path, audio, text, image, tmp):
                     x = np.pad(x, (0, 512 - len(x) % 512))
                 if len(x):
                     out.append(vad.feed(x))
+                    done += len(x) / 16000
+                    if report:
+                        report(done)
                 if len(buf) < chunk:
                     break
             rc = p.wait(timeout=600)

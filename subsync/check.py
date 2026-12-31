@@ -120,11 +120,15 @@ def judge(speech, cues, row):
     return dict(row, reason="offset", message=f"The subtitles are {_secs(r.offset_s)} {_side(r.offset_s)}.")
 
 
-def check(path, subs):
-    """Returns (file columns, [subtitle rows])."""
+def check(path, subs, report=None):
+    """Returns (file columns, [subtitle rows]).
+
+    report, if given, is called with (length in seconds, fraction read); the fraction is None until audio arrives."""
     info = media.probe(path)
     streams = info.get("streams", [])
     duration = float(info.get("format", {}).get("duration") or 0) or None
+    if report and duration:
+        report(duration, None)
     base = dict(duration_s=duration, status="could_not_check", reason=None, message=None)
     tracks = [s for s in streams if s.get("codec_type") == "subtitle"]
     embedded = [s for s in tracks if media.spoken_language(s) in ("en", None)]
@@ -142,7 +146,10 @@ def check(path, subs):
         return dict(base, reason="no_english_audio", message="This video has no English audio track."), []
 
     with tempfile.TemporaryDirectory(prefix="subsync-") as tmp:
-        speech, cues = media.read(path, embedded, audio, tmp)
+        speech, cues = media.read(path, embedded, audio, tmp,
+                                  report and duration and (lambda s: report(duration, min(s / duration, 0.999))))
+    if report and duration:
+        report(duration, 1.0)
     if duration and len(speech) * 512 / 16000 < duration * 0.9 - 60:
         return dict(base, reason="read_error", message="The audio stops well before the end of the file."), []
 
