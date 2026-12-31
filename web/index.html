@@ -282,8 +282,7 @@ tr.episode > td:first-child { padding-left: 30px; }
   <p id="waiting">Loading…</p>
 
   <dialog id="settings" aria-labelledby="settings-title"><div class="panel">
-    <div class="panel-top"><h2 id="settings-title">Settings</h2><span id="settings-note" role="status"></span>
-      <button class="act" id="settings-close">Close</button></div>
+    <div class="panel-top"><h2 id="settings-title">Settings</h2><span id="settings-note" role="status"></span></div>
     <fieldset>
       <legend>Which check runs by default</legend>
       <label><input type="radio" name="default-check" value="full"> <strong>Full check</strong>
@@ -1335,9 +1334,10 @@ $("gear").addEventListener("click", () => {
   $("gear").setAttribute("aria-expanded", "true");
 });
 $("settings").addEventListener("close", () => $("gear").setAttribute("aria-expanded", "false"));  // also after Escape
-/* The page behind it stays where it is. The panel scrolls by itself. */
+/* The dialog covers the whole window, title bar included, so a click on the gear or beside the panel lands on it and closes it.
+   The page behind it stays where it is. The panel scrolls by itself. */
 for (const move of ["wheel", "touchmove"]) $("settings").addEventListener(move, e => { if (e.target === $("settings")) e.preventDefault(); }, { passive: false });
-$("settings").addEventListener("click", e => { if (e.target === $("settings") || e.target.id === "settings-close") $("settings").close(); });
+$("settings").addEventListener("click", e => { if (e.target === $("settings")) $("settings").close(); });
 document.addEventListener("click", e => { if (menuOpen && !e.target.closest(".menu")) { menuOpen = false; renderTabs(); } });
 document.addEventListener("keydown", e => {
   if (menuOpen && e.key === "Escape") { menuOpen = false; renderTabs(); $("tabs").querySelector("[data-id='tab:more']").focus({ preventScroll: true }); }
