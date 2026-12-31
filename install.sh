@@ -1,20 +1,23 @@
 #!/bin/bash
-# Installs or updates subsync, the subtitle sync checker and its status page. See README.md.
+# Installs or updates Subcheckarr, the subtitle sync checker and its status page. See README.md.
 # Everything is inside main, so a half-finished download runs nothing.
 
 main() {
   set -euo pipefail
-  local image="${SUBSYNC_IMAGE:-ghcr.io/c0d4041292/video-and-subtitle-sync-unraid:latest}" name=subsync
-  local data=/mnt/user/appdata/subsync port=8585 workers=1 threshold=0.6 hours=24 skip="" bazarr="" asked=""
+  local image="${SUBCHECKARR_IMAGE:-ghcr.io/c0d4041292/video-and-subtitle-sync-unraid:latest}" name=subcheckarr
+  local data=/mnt/user/appdata/subcheckarr port=8585 workers=1 threshold=0.6 hours=24 skip="" bazarr="" asked=""
   local movies="" tv=() trial="" all="" also=() size=() saved arg
 
   # --data must be known first, because the settings of the last install are kept there.
-  local prev=""
+  local prev="" given=""
   for arg in "$@"; do
-    [ "$prev" = --data ] && data="$arg"
+    [ "$prev" = --data ] && { data="${arg%/}"; given=1; }
     [ "$arg" = --bazarr ] && asked=1
     prev="$arg"
   done
+  # The app was called subsync before. Its data folder is used as it is until the old container has stopped.
+  local old_name=subsync old_data=/mnt/user/appdata/subsync move_to=""
+  if [ -z "$given" ] && [ -d "$old_data" ] && [ ! -e "$data" ]; then move_to="$data"; data="$old_data"; fi
   saved="$data/install-settings"
 
   # With no folders given, reuse the last install's settings and let any new options win.
@@ -95,6 +98,17 @@ main() {
       || die "The trial list could not be made. Nothing was started."
   fi
 
+  # The old container is only stopped, so that it can be started again if this one does not work.
+  local old=""
+  if [[ "$(docker inspect -f '{{.Config.Image}}' "$old_name" 2>/dev/null)" = *video-and-subtitle-sync-unraid* ]]; then
+    old=1
+    docker stop "$old_name" >/dev/null || die "The old container could not be stopped. Nothing was changed."
+  fi
+  if [ -n "$move_to" ]; then
+    mv -T "$data" "$move_to" || { local kept="$data"; move_to=""; go_back; die "$kept could not be renamed. Nothing was changed."; }
+    echo "Moved $data to $move_to"
+    data="$move_to"
+  fi
   docker rm -f "$name" >/dev/null 2>&1 || true
   docker run -d --name "$name" --restart unless-stopped \
     --user 99:100 --cap-drop ALL --security-opt no-new-privileges \
@@ -104,13 +118,16 @@ main() {
     -e SKIP_LIBRARIES="$skip" "${extra[@]}" \
     -p "$port:8585" "${mounts[@]}" -v "$data:/config" \
     --label net.unraid.docker.webui="http://[IP]:[PORT:8585]" \
-    "$image" >/dev/null || die "The container could not start. See the message above."
-  printf '%s\n' "${keep[@]}" > "$saved"
+    --label net.unraid.docker.icon="https://raw.githubusercontent.com/c0d4041292/Video-and-Subtitle-Sync-Unraid/main/icon.png" \
+    "$image" >/dev/null || { go_back; die "The container could not start. See the message above."; }
 
   local i
   for i in 1 2 3 4 5 6 7 8 9 10; do
     sleep 2
     if docker exec "$name" python -c 'import urllib.request as u; u.urlopen("http://127.0.0.1:8585/healthz")' 2>/dev/null; then
+      keep[1]="$data"
+      printf '%s\n' "${keep[@]}" > "$data/install-settings"
+      if [ -n "$old" ]; then docker rm "$old_name" >/dev/null || true; fi
       if [ -f "$data/only.txt" ]; then
         echo "Checking only what is listed in $data/only.txt. Use --all to check everything."
       fi
@@ -119,7 +136,16 @@ main() {
     fi
   done
   docker logs --tail 30 "$name"
+  go_back
   die "It did not start properly. The log is above."
+}
+
+# Uses the variables of main. Puts an install from before the rename back as it was.
+go_back() {
+  [ -n "$old$move_to" ] || return 0
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  if [ -n "$move_to" ]; then mv -T "$move_to" "$old_data" || { echo "Your settings and results are in $move_to."; return 0; }; fi
+  if [ -n "$old" ]; then docker start "$old_name" >/dev/null && echo "The earlier version is running again."; fi
 }
 
 # Uses the variables of main. The key goes from the keyboard to a file that only the container can read.
