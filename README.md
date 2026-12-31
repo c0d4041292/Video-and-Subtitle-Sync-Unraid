@@ -39,6 +39,8 @@ two more are tried. The best one is kept. If none is clearly better than the old
 
 OpenSubtitles.com allows 20 downloads a day with a free account and 1,000 with VIP. One video can use 3, so choose about 6
 videos a day with a free account and about 300 with VIP. Bazarr's own downloads count toward the same limit.
+When Bazarr or its subtitle sites have trouble, automatic searches pause for 15 minutes, and twice as long after each
+further failure in a row, up to 12 hours. A search that works ends that.
 
 **Sync SRT** runs by itself after every search that did not end with a subtitle in sync, on the one that is then in place.
 The button is there to run it again, or for searches from before this was automatic. It shifts, stretches or cuts the times to match the

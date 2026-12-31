@@ -24,7 +24,7 @@ TRIES = 3                     # subtitles to try per search; the settings page m
 MAX_AUTO = 1000               # automatic searches a day
 AUTO_RETRIES = 3              # for a video whose automatic search ran into trouble
 AUTO_GAP_S = 10 * 60          # between automatic searches, or less if there would be no time for all of them
-AUTO_PAUSE_S = 3 * 3600       # after Bazarr or its subtitle sites had trouble
+AUTO_PAUSE_S, MAX_PAUSE_S = 15 * 60, 12 * 3600    # after trouble with Bazarr or its sites; doubles each time in a row
 RETRY_S = 60                  # between attempts to put a subtitle back
 FOLDER = os.path.join(config.CONFIG_DIR, "replace-requests")
 COPIES = os.path.join(config.CONFIG_DIR, "replaced")
@@ -144,22 +144,24 @@ class Replacer:
                 log.exception("Trouble with %s", r["sub_path"])
             if self.store.undo(r["id"]):
                 self.store.update_replacement(r["id"], state="restoring")
-                self.trouble()
+                if isinstance(e, BazarrError):
+                    self.trouble()
                 return self.put_back(r, why)
             result, message, again = "failed", f"{why} Nothing was changed.", isinstance(e, BazarrError)
         if again or attempt.throttled:            # nobody could look properly, so it may be searched for again later
-            self.trouble(attempt.throttled)
+            self.trouble()
             attempt.seen = []
-        else:
-            self.troubles = 0
+        elif r["action"] == "search" and result != "failed":     # a sync can work while the subtitle sites do not
+            self.troubles, self.auto_after = 0, 0.0
         self.finish(r, result, message, attempt.now_path, attempt.seen, attempt.result_holds,
                     attempt.sync_next())
 
-    def trouble(self, sure=False):
-        """Hold off automatic searches. Once can be about one video, so that takes two in a row, or sites that refuse."""
+    def trouble(self):
+        """Hold off automatic searches, twice as long each time until a search works again."""
+        pause = min(AUTO_PAUSE_S * 2 ** min(self.troubles, 20), MAX_PAUSE_S)
         self.troubles += 1
-        if sure or self.troubles > 1:
-            self.auto_after = time.time() + AUTO_PAUSE_S
+        self.auto_after = time.time() + pause
+        log.info("Automatic searches pause for %d minutes", pause / 60)
 
     def put_back(self, r, why):
         """Undo after trouble. If Bazarr cannot do it now, it stays "restoring" and is tried again every minute."""
