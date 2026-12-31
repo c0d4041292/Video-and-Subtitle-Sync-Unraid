@@ -1,4 +1,5 @@
 """Read audio and subtitles. Media files are only ever opened for reading."""
+import bisect
 import json
 import logging
 import os
@@ -170,7 +171,7 @@ def _sec(g):
     return int(g[0] or 0) * 3600 + int(g[1]) * 60 + int(g[2]) + int(g[3].ljust(3, "0")) / 1000
 
 
-def _load(path):
+def load_text(path):
     try:
         with open(path, "rb") as f:
             raw = f.read(20_000_000)
@@ -195,7 +196,7 @@ def looks_english(path):
     """A guess from the words, for subtitles that do not say their language. Unsure counts as English."""
     if path.lower().endswith((".sup", ".idx")):       # pictures, no words to look at
         return True
-    s = _load(path)
+    s = load_text(path)
     words = re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?", re.sub(r"<[^>]*>|\{[^}]*\}", "", s).lower())
     if len(words) < 100:
         return True
@@ -204,23 +205,90 @@ def looks_english(path):
 
 def read_text(path):
     """Times of spoken lines. Sound descriptions such as [door slams] and songs are left out."""
-    s = _load(path)
-    cues = []
+    s = load_text(path)
     if path.lower().endswith((".ass", ".ssa")):
+        cues = []
         for m in _ASS.finditer(s):
             if "\\p1" not in m[9]:
                 cues.append((_sec(m.groups()[:4]), _sec(m.groups()[4:8]), m[9].replace("\\N", " ")))
-    else:
-        ms = list(_ARROW.finditer(s))
-        for m, nxt in zip(ms, ms[1:] + [None]):
-            body = s[m.end():nxt.start() if nxt else len(s)].split("\n", 1)
-            lines = (body[1] if len(body) > 1 else "").strip().split("\n")
-            if nxt and len(lines) > 1 and lines[-1].strip().isdigit():
-                lines = lines[:-1]
-            elif nxt and lines[-1].strip().isdigit():
-                lines = []
-            cues.append((_sec(m.groups()[:4]), _sec(m.groups()[4:]), " ".join(lines)))
+        return _spoken(cues)
+    return srt_cues(s)
+
+
+def srt_cues(s):
+    cues, ms = [], list(_ARROW.finditer(s))
+    for m, nxt in zip(ms, ms[1:] + [None]):
+        body = s[m.end():nxt.start() if nxt else len(s)].split("\n", 1)
+        lines = (body[1] if len(body) > 1 else "").strip().split("\n")
+        if nxt and len(lines) > 1 and lines[-1].strip().isdigit():
+            lines = lines[:-1]
+        elif nxt and lines[-1].strip().isdigit():
+            lines = []
+        cues.append((_sec(m.groups()[:4]), _sec(m.groups()[4:]), " ".join(lines)))
+    return _spoken(cues)
+
+
+def _spoken(cues):
     return clean((a, b) for a, b, t in cues if re.search(r"\w", _NOISE.sub("", t)))
+
+
+def _times(s):
+    ms = list(_ARROW.finditer(s))
+    return ms, [(_sec(m.groups()[:4]), _sec(m.groups()[4:])) for m in ms]
+
+
+def map_srt(s, move):
+    """Change only the times: move(start, end) gives the new ones."""
+    ms, times = _times(s)
+    return _write(s, ms, [move(a, b) for a, b in times])
+
+
+def tidy_srt(s, before):
+    """Clean up after moving lines. before: the same file as it was.
+
+    A line that did not run into the next one still does not. Where a scene is missing from the video, lines spoken in
+    it land among others; the fewest possible are left out to restore the order. Returns None if that is a lot."""
+    (ms, new), (_, old) = _times(s), _times(before)
+    order = sorted(range(len(ms)), key=lambda i: old[i][0])
+    ends, last, link = [], [], {}                 # the longest run of lines that are in order
+    for i in order:
+        k = bisect.bisect_right(ends, new[i][0])
+        link[i] = last[k - 1] if k else None
+        ends[k:k + 1], last[k:k + 1] = [new[i][0]], [i]
+    keep, i = [], last[-1] if last else None
+    while i is not None:
+        keep.append(i)
+        i = link[i]
+    if len(ms) - len(keep) > max(5, 0.03 * len(ms)):
+        return None
+    times = [None] * len(ms)
+    for i, nxt in zip(keep, [None] + keep):       # last line first
+        a, b = new[i]
+        if nxt is not None and old[i][1] <= old[nxt][0]:
+            b = min(b, new[nxt][0])
+        times[i] = a, b
+    return _write(s, ms, times)
+
+
+def _write(s, ms, times):
+    out = [s[:_number(s, ms, 0)]] if ms else [s]
+    for i, m in enumerate(ms):
+        if times[i]:
+            end = _number(s, ms, i + 1) if i + 1 < len(ms) else len(s)
+            out.append(s[_number(s, ms, i):m.start()] + " --> ".join(map(_stamp, times[i])) + s[m.end():end])
+    return "".join(out)
+
+
+def _number(s, ms, i):
+    """Where the block of line i begins: at its number, if it has one."""
+    after = ms[i - 1].end() if i else 0
+    m = re.search(r"(?:^|\n)([ \t]*\d+[ \t]*\n[ \t]*)$", s[after:ms[i].start()])
+    return after + m.start(1) if m else ms[i].start()
+
+
+def _stamp(t):
+    ms = round(t * 1000)
+    return f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02},{ms % 1000:03}"
 
 
 def clean(cues):

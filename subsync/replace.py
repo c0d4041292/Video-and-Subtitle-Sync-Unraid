@@ -1,19 +1,27 @@
-"""Have Bazarr find another subtitle, after a button press on the status page.
+"""Work on one subtitle at a time: have Bazarr find another one, retime it, or delete it.
 
-Media is mounted read-only here, so Bazarr makes every change. The old subtitle is copied to the data folder first.
-Unless a better one is found, that copy is uploaded to Bazarr, which puts it back."""
+Searching happens by itself, a few times a day, and after a button press. Retiming and deleting only happen after a
+button press. Media is mounted read-only here, so Bazarr makes every change. The old subtitle is copied to the data
+folder first, and unless the result is better, that copy is uploaded to Bazarr, which puts it back."""
+import hashlib
 import json
 import logging
 import os
 import shutil
 import tempfile
+import time
+from datetime import datetime, timedelta
 
 from . import bazarr, config, media
 from .bazarr import BazarrError
-from .check import _ext_tags, externals, judge
+from .check import _ext_tags, externals, judge, stamp
+from .retime import retime
+from .store import now
 
 log = logging.getLogger("subsync")
-TRIES = 3                     # subtitles to try per button press
+TRIES, AUTO_TRIES = 3, 2      # subtitles to try per button press, and per automatic search
+AUTO_GAP_S = 10 * 60          # between automatic searches
+AUTO_PAUSE_S = 3 * 3600       # after Bazarr or its subtitle sites had trouble
 RETRY_S = 60                  # between attempts to put a subtitle back
 FOLDER = os.path.join(config.CONFIG_DIR, "replace-requests")
 COPIES = os.path.join(config.CONFIG_DIR, "replaced")
@@ -32,6 +40,7 @@ class Replacer:
 
     def __init__(self, store, stop, root_of, recheck):
         self.store, self.stop, self.root_of, self.recheck = store, stop, root_of, recheck
+        self.auto_after, self.looked, self.known = 0.0, float("-inf"), {}
 
     def run(self):
         while r := self.store.replacement("working"):       # cut short by a restart
@@ -47,6 +56,9 @@ class Replacer:
                     self.put_back(r, "This was interrupted.")
                 elif r := self.store.replacement("waiting"):
                     self.one(r)
+                elif time.monotonic() - self.looked > 30:
+                    self.looked = time.monotonic()
+                    self.automatic()
             except Stopping:
                 return
             except Exception:                               # a full disk, for example
@@ -66,17 +78,49 @@ class Replacer:
             try:
                 with open(f, encoding="utf-8") as h:
                     d = json.load(h)
-                if not self.store.add_replacement(os.path.normpath(d["path"]), os.path.normpath(d["sub_path"])):
+                action = d.get("action", "search")
+                if action not in ACTIONS or not self.store.add_replacement(
+                        os.path.normpath(d["path"]), os.path.normpath(d["sub_path"]), action):
                     log.info("A replacement request was not needed or not possible: %s", d["path"])
             except (OSError, ValueError, KeyError, TypeError):
                 log.warning("A replacement request could not be read")
             os.unlink(f)
 
+    def automatic(self):
+        """Start the next automatic search, if it is time for one."""
+        if not config.AUTO_SEARCHES or not bazarr.connect():
+            return self.store.auto_state(0, None)
+        todo = [r for r, before in self.store.flagged() if self.is_new(r, before)]
+        recent = self.store.recent_auto(now(timedelta(days=-1)))
+        wait = self.auto_after - time.time()
+        if len(recent) >= config.AUTO_SEARCHES:             # the oldest of them has to be a day old first
+            wait = max(wait, seconds_until(recent[-config.AUTO_SEARCHES]) + 86400)
+        elif recent:
+            wait = max(wait, seconds_until(recent[-1]) + AUTO_GAP_S)
+        if todo and wait <= 0:
+            r = todo.pop(0)
+            self.store.add_replacement(r["path"], r["sub_path"], auto=True)
+            wait = AUTO_GAP_S
+        self.store.auto_state(len(todo), now(timedelta(seconds=wait)) if todo and wait > 0 else None)
+
+    def is_new(self, r, before):
+        """Whether this subtitle has not been searched for before. A file is read again only after it changed."""
+        if any(b["state"] != "done" or b["seen"] is None and b["sub_path"] == r["sub_path"] for b in before):
+            return False
+        if not before:
+            return True
+        key = r["sub_path"]
+        if self.known.get(key, ("",))[0] != r["subs_signature"]:
+            self.known[key] = r["subs_signature"], timing(key)
+        return not any(self.known[key][1] in json.loads(b["seen"] or "[]") for b in before)
+
     def one(self, r):
-        self.store.update_replacement(r["id"], state="working", message="Listening to the video first.")
-        log.info("Looking for another subtitle: %s", r["sub_path"])
+        self.store.update_replacement(r["id"], state="working", message=None if r["action"] == "delete" else
+                                      "Listening to the video first.")
+        log.info("%s: %s", r["action"], r["sub_path"])
+        attempt, again = Attempt(self, r), False
         try:
-            result, message = Attempt(self, r).go()
+            result, message = ACTIONS[r["action"]](attempt)
         except Stopping:
             raise                                 # run() sorts it out after the restart
         except Refused as e:
@@ -84,12 +128,16 @@ class Replacer:
         except Exception as e:
             why = str(e) if isinstance(e, BazarrError) else "Something went wrong."
             if not isinstance(e, BazarrError):
-                log.exception("Could not replace %s", r["sub_path"])
+                log.exception("Trouble with %s", r["sub_path"])
             if self.store.undo(r["id"]):
                 self.store.update_replacement(r["id"], state="restoring")
+                self.auto_after = time.time() + AUTO_PAUSE_S
                 return self.put_back(r, why)
-            result, message = "failed", f"{why} Nothing was changed."
-        self.finish(r, result, message)
+            result, message, again = "failed", f"{why} Nothing was changed.", isinstance(e, BazarrError)
+        if again or attempt.throttled:            # nobody could look properly, so it may be searched for again later
+            self.auto_after = time.time() + AUTO_PAUSE_S
+            attempt.seen = []
+        self.finish(r, result, message, attempt.now_path, attempt.seen)
 
     def put_back(self, r, why):
         """Undo after trouble. If Bazarr cannot do it now, it stays "restoring" and is tried again every minute."""
@@ -98,54 +146,114 @@ class Replacer:
             client = bazarr.connect()
             if not client:
                 raise BazarrError("Bazarr is no longer set up.")
-            settle(client, r["path"], d, self.pause)
+            kept = settle(client, r["path"], d, self.pause)
         except BazarrError as e:
             message = (f"{e} The subtitle still has to be put back. This is tried again every minute, and there is a "
-                       f"copy in the data folder: {os.path.relpath(d['copy'], config.CONFIG_DIR)}")
+                       f"copy in the data folder: {where(d['copy'])}")
             if message != r["message"]:
                 log.warning(message)
                 self.store.update_replacement(r["id"], message=message)
             return
         what = "The old subtitle was put back." if d["first"] else "The best subtitle found until then was kept."
-        self.finish(r, "failed", f"{why} {what}")
+        self.finish(r, "failed", f"{why} {what}", kept, [])
 
-    def finish(self, r, result, message):
+    def finish(self, r, result, message, now_path=None, seen=()):
         log.info("%s: %s", os.path.basename(r["path"]), message)
-        self.store.update_replacement(r["id"], state="done", result=result, message=message, undo=None)
+        now_path = now_path or r["sub_path"]
+        self.store.update_replacement(r["id"], state="done", result=result, message=message, undo=None,
+                                      now_path=now_path, stamp=stamp(now_path) or "", seen=json.dumps(sorted(set(seen))))
         self.recheck(r["path"])
 
 
 class Attempt:
     def __init__(self, owner, r):
         self.owner, self.store, self.id, self.pause = owner, owner.store, r["id"], owner.pause
-        self.path, self.old = r["path"], r["sub_path"]
+        self.path, self.old, self.tries = r["path"], r["sub_path"], AUTO_TRIES if r["auto"] else TRIES
+        self.now_path, self.seen, self.throttled = self.old, [], False
 
     def tell(self, message):
         self.store.update_replacement(self.id, message=message)
 
-    def go(self):
+    def open(self):
+        """Check that this can be done, and copy the subtitle."""
         client = bazarr.connect()
         if not client:
             raise Refused("Bazarr has not been set up yet.")
         root = self.owner.root_of(self.path)
         if root is None or not os.path.isfile(self.path) or not os.path.isfile(self.old):
             raise Refused("The video or its subtitle is no longer there.")
+        self.seen = [timing(self.old)]
         if not self.old.lower().endswith(".srt") or self.old not in english(self.path):
-            raise Refused("Only English .srt files next to the video can be replaced.")
+            raise Refused("Only English .srt files next to the video can be changed.")
         item = client.find(os.path.relpath(self.path, root), self.store.kind(self.path))
         if not item["profile"]:
-            raise Refused("This video has no languages profile in Bazarr, so Bazarr will not search for it.")
+            raise Refused("This video has no languages profile in Bazarr, so Bazarr cannot work on its subtitles.")
         sub = client.entry(item, os.path.basename(self.old))
         if not sub:
             raise Refused("Bazarr does not know this subtitle file. Its Scan Disk button may help.")
+        self.folder = os.path.join(COPIES, str(self.id))
+        os.makedirs(self.folder, exist_ok=True)
+        return client, item, sub, shutil.copyfile(self.old, os.path.join(self.folder, os.path.basename(self.old)))
 
-        folder = os.path.join(COPIES, str(self.id))
-        os.makedirs(folder, exist_ok=True)
-        copy = shutil.copyfile(self.old, os.path.join(folder, os.path.basename(self.old)))
+    def listen(self, copy):
         if not cues(copy):
             raise Refused("The current subtitle could not be read, so it could not be put back later.")
         speech = listen(self.path)
-        old = measure(speech, copy)
+        return speech, measure(speech, copy)
+
+    def delete(self):
+        copy = os.path.join(COPIES, str(self.id), os.path.basename(self.old))
+        extra = ""
+        if os.path.exists(self.old) or not os.path.exists(copy):      # else a restart came just after the deletion
+            client, item, sub, copy = self.open()
+            if not os.path.getsize(copy) == os.path.getsize(self.old):
+                raise Refused("A copy could not be saved.")
+            before = stamps(self.path)
+            # What Bazarr would otherwise download again is what it downloaded last, so that is rejected as well.
+            source = client.last_download(item, sub)
+            try:
+                if source:
+                    client.reject(item, sub, source)(self.pause)
+                else:
+                    client.delete(item, sub)
+            except BazarrError:
+                if os.path.exists(self.old) and stamps(self.path) == before:
+                    raise
+            new = changed(self.path, before)
+            if new:
+                self.now_path = new
+                extra = " Bazarr then downloaded a different one, which is being checked now."
+            elif os.path.exists(self.old):
+                raise Refused("Bazarr did not delete the subtitle.")
+        return "deleted", f"The subtitle was deleted. A copy is in the data folder: {where(copy)}.{extra}"
+
+    def sync(self):
+        client, item, sub, copy = self.open()
+        speech, old = self.listen(copy)
+        if old["status"] == "in_sync":
+            return "kept", "The subtitle turned out to be in sync, so nothing was changed."
+        self.tell("Working out the right times.")
+        text = retime(speech, copy)
+        fixed = os.path.join(self.folder, "synced.srt")
+        if text:
+            with open(fixed, "w", encoding="utf-8") as f:
+                f.write(text)
+        if not text or measure(speech, fixed)["status"] != "in_sync":
+            return "no_fix", "This subtitle could not be synced with the speech, so it was left as it was."
+        self.tell("Saving the synced subtitle.")
+        undo = dict(item=item, sub=sub, copy=copy, first=True, files=[self.old])
+        self.store.update_replacement(self.id, undo=json.dumps(undo))
+        self.now_path = settle(client, self.path, dict(undo, copy=fixed), self.pause)
+        self.seen.append(timing(self.now_path))
+        if measure(speech, self.now_path)["status"] != "in_sync":
+            undo["files"] = list({self.old, self.now_path})
+            self.now_path = settle(client, self.path, undo, self.pause)
+            return "no_fix", "Bazarr changed the synced subtitle while saving it, so the old one was put back."
+        return "synced", f"The subtitle was synced with the speech. Before: {old['message'] or 'no clear match.'}"
+
+    def search(self):
+        client, item, sub, copy = self.open()
+        speech, old = self.listen(copy)
         if old["status"] == "in_sync":
             return "kept", "The current subtitle turned out to be in sync, so nothing was changed."
 
@@ -154,7 +262,7 @@ class Attempt:
         undo = dict(item=item, sub=sub, copy=copy, first=True, files=[self.old])
         self.store.update_replacement(self.id, undo=json.dumps(undo))
         here, tried, said = self.old, 0, ""
-        while tried < TRIES:
+        while tried < self.tries:
             self.tell("Bazarr is looking for another subtitle." if not tried else
                       f"Bazarr is looking again. {tried} tried so far.")
             before, entry = stamps(self.path), client.entry(item, os.path.basename(here))
@@ -171,7 +279,8 @@ class Attempt:
             tried, here = tried + 1, new
             if here not in undo["files"]:
                 undo["files"].append(here)
-            found = shutil.copyfile(here, os.path.join(folder, f"found {tried}.srt"))
+            self.seen.append(timing(here))
+            found = shutil.copyfile(here, os.path.join(self.folder, f"found {tried}.srt"))
             self.tell("Checking the subtitle that Bazarr found.")
             got = measure(speech, found)
             log.info("Subtitle %d: %s %s", tried, got["status"], got["message"] or "")
@@ -184,7 +293,8 @@ class Attempt:
                 break
 
         self.tell("Finishing up.")
-        settle(client, self.path, undo, self.pause)
+        self.now_path = settle(client, self.path, undo, self.pause)
+        self.throttled = not tried and "throttled" in said.lower()
         if best["status"] == "in_sync":
             return "replaced", "Bazarr found another subtitle, and it is in sync."
         if best is not old:
@@ -192,12 +302,15 @@ class Attempt:
         if tried:
             what = "one other subtitle, but it was" if tried == 1 else f"{tried} other subtitles, but they were"
             return "kept", f"Bazarr found {what} no better. The old one is back in place."
-        why = " Its subtitle sites are not answering at the moment." if "throttled" in said.lower() else ""
+        why = " Its subtitle sites are not answering at the moment." if self.throttled else ""
         return "kept", f"Bazarr found no other subtitle.{why} The old one is still in place."
 
 
+ACTIONS = {"search": Attempt.search, "sync": Attempt.sync, "delete": Attempt.delete}
+
+
 def settle(client, path, undo, pause):
-    """Leave exactly one of the files we dealt with: the one that undo["copy"] is a copy of."""
+    """Leave exactly one of the files we dealt with: the one that undo["copy"] is a copy of. Returns its path."""
     keep = next((f for f in undo["files"] if same(f, undo["copy"])), None)
     if not keep:
         before = stamps(path)
@@ -211,6 +324,23 @@ def settle(client, path, undo, pause):
             entry = client.entry(undo["item"], os.path.basename(f))
             if entry:
                 client.delete(undo["item"], entry)
+    return keep
+
+
+def where(copy):
+    return os.path.relpath(copy, config.CONFIG_DIR)
+
+
+def timing(sub):
+    """A short code for the times of a subtitle, to recognise it later."""
+    try:
+        return hashlib.sha1(repr([round(a, 1) for a, _ in cues(sub)]).encode()).hexdigest()[:16]
+    except OSError:
+        return ""
+
+
+def seconds_until(t):
+    return datetime.fromisoformat(t).timestamp() - time.time()
 
 
 def better(new, old):

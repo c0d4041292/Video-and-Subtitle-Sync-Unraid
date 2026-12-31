@@ -3,7 +3,7 @@
 Finds movies and episodes whose subtitles are early, late or drifting. It compares when people speak with when the
 subtitles appear, and shows progress and the files that need attention on a web page. It does not compare the sound
 with the picture. Your media is mounted read-only and never changed by
-the checker; only Bazarr can replace a subtitle, and only when you press the button for it. It uses the processor, not the graphics card.
+the checker; only Bazarr changes subtitles, and only if you set that up. It uses the processor, not the graphics card.
 
 ## Install
 In the Unraid terminal, with your own folders:
@@ -16,22 +16,29 @@ Then open `http://<server address>:8585`. The page has no sign-in, so keep it on
 `--trial` checks only about 20 random videos. Leave it out to check everything, which can take days on a large library.
 Repeat `--tv` for each TV or anime folder. Add `--also "Movie Name (2001)"` for a video that you know is out of sync.
 
-The page lists what needs attention, what could not be checked and what is in sync. Under "Browse media" you can open
-your folders and check a video, a season or a whole show straight away, ahead of the normal scan.
+The page lists what needs attention, what could not be checked, videos with more than one English subtitle whose
+timing is fine, and what is in sync. Under "Browse media" you can open your folders and check a video, a season or a
+whole show straight away, ahead of the normal scan.
 
-## Find another subtitle with Bazarr (optional)
+## Fix subtitles with Bazarr (optional)
 Add `--bazarr 6767` to the install command, with the port Bazarr has on this server, or give a full address such as
 `--bazarr http://192.168.1.5:6767`. The installer then asks for Bazarr's API key and tries it. The key is kept in the
 data folder, readable only by the container, and is never sent to the page.
 
-A subtitle that needs attention, or could not be checked, then has a "Find another subtitle" button. It works on `.srt`
-files next to the video that Bazarr knows about, one at a time:
+This works on `.srt` files next to the video that Bazarr knows about, one at a time. A copy of the subtitle is always
+saved first, in the data folder under `replaced`.
 
-1. A copy of the subtitle is saved in the data folder, under `replaced`.
-2. Bazarr deletes the subtitle, puts that download on its blacklist and searches again. If it did not download the
-   subtitle itself, it only searches.
-3. The new subtitle is compared with the speech. If it is not in sync, up to two more are tried.
-4. The best one is kept. If none is clearly better than the old one, the old one is put back.
+**Find another subtitle** is a button on subtitles that are not in sync. With `--auto-search 10` it also runs by itself for
+subtitles that need attention: up to 10 a day here, at least 10 minutes apart, because subtitle sites limit downloads. The
+same subtitle is not searched for twice. Bazarr deletes the subtitle, puts that download on its blacklist and searches again; if it did not download the subtitle
+itself, it only searches. What it finds is compared with the speech, and up to two more are tried (one more when
+automatic). The best one is kept. If none is clearly better than the old one, the old one is put back.
+
+**Sync SRT** appears when a search did not find one that is in sync. It shifts, stretches or cuts the times to match the
+speech, and saves the file only if the result is in sync. Lines from a scene that the video does not have may be left out.
+
+**Delete SRT** appears when a sync did not work. Bazarr also rejects its last download, so that it does not come straight
+back. It may download a different one, which is then checked.
 
 Bazarr's own rules still apply. With a high minimum score it will often find nothing else.
 
@@ -57,6 +64,7 @@ To check everything after a trial, add ` -s -- --all` to the end of that line. R
 | `--hours N` | 24 | how often to look for new or changed files |
 | `--skip NAME` | none | leave out a library by its folder name, for example `--skip Anime`; `--skip ""` brings it back |
 | `--bazarr PORT` | none | turn on the "Find another subtitle" button; `--bazarr ""` turns it off |
+| `--auto-search N` | 0 | automatic searches in 24 hours, when Bazarr is set up; 0 leaves only the button |
 | `--trial` | | check about 20 random videos; an existing trial list is kept |
 | `--trial-size N` | | start a new trial with N random videos that have no result yet; earlier results are kept |
 | `--also NAME` | | add a video to the trial, by any part of its folder or file name |

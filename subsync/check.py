@@ -39,14 +39,16 @@ RULES = "2"                # raise to check everything again; store.RULES does s
 
 
 def signature(subs):
-    out = [f"rules {RULES}"]
-    for s in subs:
-        try:
-            st = os.stat(s)
-            out.append(f"{s}:{st.st_size}:{int(st.st_mtime)}")
-        except OSError:
-            pass
-    return "|".join(out)
+    return "|".join([f"rules {RULES}", *filter(None, map(stamp, subs))])
+
+
+def stamp(sub):
+    """Tells one version of a subtitle file from the next, without reading it."""
+    try:
+        st = os.stat(sub)
+    except OSError:
+        return None
+    return f"{sub}:{st.st_size}:{int(st.st_mtime)}"
 
 
 # "hi" is left out because it usually means "hearing impaired"; the words then decide.
@@ -209,14 +211,19 @@ def check(path, subs, report=None, quick=False):
 
 
 def summary(rows):
-    count = sum(not r["forced"] for r in rows)
+    """The file columns that follow from its subtitle rows. Needs only status, reason, message, max_offset_s and forced."""
+    full = [r for r in rows if not r["forced"]]
+    count, fine = len(full), sum(r["status"] == "in_sync" for r in full)
     out = dict(_timing(rows), english_subtitles=count)
-    if count > 1:
-        extra = f"This video has {count} English subtitles."
-        out["message"] = f"{out['message']} {extra}" if out["message"] else extra + " Their timing is fine."
-        if out["status"] != "needs_attention":
-            out.update(status="needs_attention", reason="multiple_subtitles")
-    return out
+    if count < 2:
+        return out
+    if out["status"] == "in_sync" and not fine:
+        out.update(_timing(full))                 # only a forced track is in sync, which says little about the others
+    extra = f"This video has {count} English subtitles."
+    if out["status"] == "in_sync":
+        rest = "Their timing is fine." if fine == count else f"{fine} in sync, {count - fine} could not be checked."
+        return dict(out, status="extra_subtitles", reason="multiple_subtitles", message=f"{extra} {rest}")
+    return dict(out, message=f"{out['message']} {extra}")
 
 
 def _timing(rows):

@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 DB_PATH = os.environ.get("RESULTS_DB", "/config/results.db")
 PORT = int(os.environ.get("PORT", "8585"))
 FORMAT_VERSION = 1
-STATUSES = ("pending", "checking", "in_sync", "needs_attention", "could_not_check")
+STATUSES = ("pending", "checking", "in_sync", "extra_subtitles", "needs_attention", "could_not_check")
 
 
 # Added to version 1 later on, with what to assume when an older results file lacks them.
@@ -85,7 +85,7 @@ def files_with(db, col, statuses):
 
 
 def read_results(db):
-    """The scan row, counts per library and status, and the files that are not in sync."""
+    """The scan row, counts per library and status, and the files with a problem."""
     col = start_reading(db)
     scan = db.execute(
         "SELECT state, started_at, finished_at, heartbeat_at, next_scan_at, message "
@@ -102,7 +102,7 @@ def read_results(db):
         "requested": db.execute(
             f"SELECT COUNT(*) FROM files WHERE {col['requested_at']} IS NOT NULL").fetchone()[0],
         "files": files_with(db, col, ("needs_attention", "could_not_check")),
-        "replacements": read_replacements(db),
+        **read_replacements(db),
     }
 
 
@@ -126,6 +126,11 @@ def read_in_sync(db):
     return {"files": files_with(db, start_reading(db), ("in_sync",))}
 
 
+def read_extra_subtitles(db):
+    """In sync, but with more than one English subtitle. Apart as well, because it can be long."""
+    return {"files": files_with(db, start_reading(db), ("extra_subtitles",))}
+
+
 def read_folder(db, folder):
     """What is known about each entry of a folder: {name: {"counts", "requested", ...}}."""
     col = start_reading(db)
@@ -143,22 +148,54 @@ def read_folder(db, folder):
     return entries
 
 
+def has_table(db, name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (name,)).fetchone()
+
+
 def read_replacements(db):
-    """Searches for another subtitle that are under way or ended in the last day, newest first."""
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'replacements'").fetchone():
-        return []
-    return [dict(r) for r in db.execute(
-        "SELECT r.path, r.sub_path, r.state, r.result, r.message, r.finished_at, f.title FROM replacements r "
-        "LEFT JOIN files f ON f.path = r.path WHERE r.state != 'done' "
+    """Work on subtitles: what is under way or ended in the last day, newest first, what can be done next for each
+    subtitle, and the state of the automatic search."""
+    out = {"replacements": [], "offers": {}, "auto_search": None}
+    if not has_table(db, "replacements"):
+        return out
+    present = {r["name"] for r in db.execute("PRAGMA table_info(replacements)")}
+    action, auto, now_path, seen, stamp = (c if c in present else d for c, d in (
+        ("action", "'search'"), ("auto", "0"), ("now_path", "NULL"), ("seen", "NULL"), ("stamp", "NULL")))
+    offers = {}
+    for r in db.execute(f"SELECT r.path, r.sub_path, r.result, {action} AS action, {now_path} AS now_path, {seen} AS seen, "
+                        f"{stamp} AS stamp, f.subs_signature FROM replacements r JOIN files f ON f.path = r.path "
+                        "WHERE r.state = 'done' AND r.result IS NOT 'failed' ORDER BY r.id"):   # failed says nothing
+        p, tried = r["now_path"] or r["sub_path"], set(json.loads(r["seen"] or "[]"))
+        offer, unfixable = offers.get(p, (None, set()))[:2]
+        if r["result"] == "deleted":
+            offer = None
+        elif r["result"] == "no_fix":
+            offer, unfixable = "delete", tried
+        elif r["result"] == "kept" and offer == "delete" and unfixable and unfixable <= tried:
+            pass                                  # searched again, but it is still the one that could not be synced
+        else:
+            offer = "sync"
+        # Only for the version of the file that was worked on. Older rows do not say which that was.
+        current = r["stamp"] is None or r["stamp"] in r["subs_signature"].split("|")
+        offers[p] = offer, unfixable, current
+    out["offers"] = {p: offer for p, (offer, _, current) in offers.items() if offer and current}
+    out["replacements"] = [dict(r) for r in db.execute(
+        f"SELECT r.path, r.sub_path, r.state, r.result, r.message, r.finished_at, {action} AS action, {auto} AS auto, "
+        "f.title FROM replacements r LEFT JOIN files f ON f.path = r.path WHERE r.state != 'done' "
         "OR r.finished_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day') ORDER BY r.id DESC")]
+    if has_table(db, "auto_search"):
+        r = db.execute("SELECT waiting, next_at FROM auto_search").fetchone()
+        out["auto_search"] = dict(r) if r else None
+    return out
 
 
 def read_subtitle(db, path, sub_path):
-    """The subtitle's status, and which videos are already having theirs replaced."""
+    """The subtitle's status, which videos already have work under way, and what the page offers for this subtitle."""
     start_reading(db)
     r = db.execute("SELECT s.status, s.forced FROM subtitles s JOIN files f ON f.id = s.file_id "
                    "WHERE f.path = ? AND s.sub_path = ?", (path, sub_path)).fetchone()
-    return r, [x["path"] for x in read_replacements(db) if x["state"] != "done"]
+    work = read_replacements(db)
+    return r, [x["path"] for x in work["replacements"] if x["state"] != "done"], work["offers"].get(sub_path)
 
 
 def load_sample(read):
@@ -269,18 +306,18 @@ def ask_for_settings(body):
 
 def ask_for_replacement(body):
     path, sub_path = body["path"], body["sub_path"]
-    subtitle, active = None, []
+    subtitle, active, offer = None, [], None
     if isinstance(path, str) and isinstance(sub_path, str):
         try:
             with _read_lock:
-                subtitle, active = load_live(lambda db: read_subtitle(db, path, sub_path))
+                subtitle, active, offer = load_live(lambda db: read_subtitle(db, path, sub_path))
         except (ResultsError, sqlite3.Error, OSError):
             raise media.BrowseError(503, "The results could not be read just now. Try again in a moment.")
-    media.request_replacement(path, sub_path, subtitle, active)
+    media.request_replacement(path, sub_path, body["action"], subtitle, active, offer)
     return {"replace_waiting": [d["path"] for d in media.left("replace-requests")]}
 
 
-ACTIONS = {"/api/check": (ask_for_check, ("path", "type")), "/api/replace": (ask_for_replacement, ("path", "sub_path")),
+ACTIONS = {"/api/check": (ask_for_check, ("path", "type")), "/api/replace": (ask_for_replacement, ("path", "sub_path", "action")),
            "/api/settings": (ask_for_settings, ("default_check",))}
 
 
@@ -297,6 +334,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply_json(200, results_payload(read_progress, use_sample))
         elif url.path == "/api/in-sync":
             self.reply_json(200, results_payload(read_in_sync, use_sample))
+        elif url.path == "/api/extra-subtitles":
+            self.reply_json(200, results_payload(read_extra_subtitles, use_sample))
         elif url.path == "/api/browse":
             self.reply_or_error(lambda: browse_payload(query.get("path", ""), query.get("results") == "1"))
         elif url.path == "/healthz":

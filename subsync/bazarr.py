@@ -125,6 +125,14 @@ class Bazarr:
                 return None                       # uploaded by hand, for example
         return None
 
+    def last_download(self, item, sub):
+        """The newest download for this place that is not rejected yet, even if another file replaced it since."""
+        which = {k: v for k, v in item["ids"].items() if k != "seriesid"}
+        for h in self.call("GET", item["kind"] + "/history", which)["data"]:
+            if h.get("subtitles_path") == sub["path"] and h.get("provider") and h.get("subs_id") and not h["blacklisted"]:
+                return {"provider": h["provider"], "subs_id": h["subs_id"]}
+        return None
+
     def reject(self, item, sub, source):
         """Bazarr deletes the subtitle, never takes it again, and looks for another. Returns the job."""
         return self._job(lambda n: re.match("Download(ing|ed) missing subtitles for ", n) and item["title"] in n,

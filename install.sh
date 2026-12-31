@@ -5,7 +5,7 @@
 main() {
   set -euo pipefail
   local image="${SUBCHECKARR_IMAGE:-ghcr.io/c0d4041292/video-and-subtitle-sync-unraid:latest}" name=subcheckarr
-  local data=/mnt/user/appdata/subcheckarr port=8585 workers=1 threshold=0.6 hours=24 skip="" bazarr="" asked=""
+  local data=/mnt/user/appdata/subcheckarr port=8585 workers=1 threshold=0.6 hours=24 skip="" bazarr="" asked="" auto=0
   local movies="" tv=() trial="" all="" also=() size=() saved arg
 
   # --data must be known first, because the settings of the last install are kept there.
@@ -33,7 +33,7 @@ main() {
     case "$1" in
       --all) all=1; shift; continue ;;
       --trial) trial=1; shift; continue ;;
-      --movies|--tv|--data|--port|--workers|--threshold|--hours|--also|--skip|--trial-size|--bazarr)
+      --movies|--tv|--data|--port|--workers|--threshold|--hours|--also|--skip|--trial-size|--bazarr|--auto-search)
         [ $# -ge 2 ] || die "$1 needs a value." ;;
       *) die "Unknown option: $1" ;;
     esac
@@ -47,6 +47,8 @@ main() {
       --hours) hours="$2" ;;
       --skip) skip="$2" ;;
       --bazarr) bazarr="$2" ;;
+      --auto-search) [[ "$2" =~ ^[0-9]+$ ]] || die "--auto-search needs a whole number; 0 turns it off."
+        auto="$2" ;;
       --trial-size) [[ "$2" =~ ^[1-9][0-9]*$ ]] || die "--trial-size needs a whole number."
         trial=1; size=(--size "$2") ;;
       --also) trial=1; also+=("$2") ;;
@@ -79,9 +81,9 @@ main() {
   # The container cannot use "localhost" for this server, so a bare port goes through Docker's own name for it.
   local extra=() address="$bazarr"
   if [ -n "$bazarr" ]; then
-    keep+=(--bazarr "$bazarr")
+    keep+=(--bazarr "$bazarr" --auto-search "$auto")
     [[ "$bazarr" = http* ]] || address="http://host.docker.internal:$bazarr"
-    extra=(--add-host host.docker.internal:host-gateway -e BAZARR_URL="$address")
+    extra=(--add-host host.docker.internal:host-gateway -e BAZARR_URL="$address" -e AUTO_SEARCHES="$auto")
   fi
 
   echo "Downloading $image"
