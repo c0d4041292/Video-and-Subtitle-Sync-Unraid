@@ -1,9 +1,11 @@
 """Status page for the subtitle sync checker.
 
 Reads the checker's results.db (format version 1, see sync-results-format.md)
-without ever writing to it, and serves one page plus one JSON endpoint.
+without ever writing to it, and serves one page and the JSON behind it. Folder browsing and
+check requests are in media.py.
 Uses only the Python standard library.
 """
+import gzip
 import json
 import os
 import sqlite3
@@ -14,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
+import media
 import sample
 
 HERE = Path(__file__).resolve().parent
@@ -23,9 +26,9 @@ FORMAT_VERSION = 1
 STATUSES = ("pending", "checking", "in_sync", "needs_attention", "could_not_check")
 
 
-# Added to version 1 for TV shows. A results file from an older checker has only movies.
-TV_COLUMNS = {"kind": "'movie'", "series": "NULL", "season": "NULL", "episode": "NULL",
-              "episode_end": "NULL", "library": "'Movies'"}
+# Added to version 1 later on, with what to assume when an older results file lacks them.
+ADDED_COLUMNS = {"kind": "'movie'", "series": "NULL", "season": "NULL", "episode": "NULL",
+                 "episode_end": "NULL", "library": "'Movies'", "requested_at": "NULL"}
 
 
 class ResultsError(Exception):
@@ -44,8 +47,8 @@ def open_results(path):
     return sqlite3.connect(f"file:{quote(path)}?mode=ro", uri=True, timeout=5)
 
 
-def read_results(db):
-    """Return the scan row, counts per status, and the files the page lists."""
+def start_reading(db):
+    """Check the version, begin one consistent snapshot, and return how to select each added column."""
     db.row_factory = sqlite3.Row
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if version == 0:
@@ -55,57 +58,89 @@ def read_results(db):
             "wrong_version",
             f"The results use format version {version}, but this page reads version "
             f"{FORMAT_VERSION}. Update the status page.")
-
-    db.execute("BEGIN")  # one consistent snapshot across the queries below
-    scan = db.execute(
-        "SELECT state, started_at, finished_at, heartbeat_at, next_scan_at, message "
-        "FROM scan WHERE id = 1").fetchone()
+    db.execute("BEGIN")
     present = {r["name"] for r in db.execute("PRAGMA table_info(files)")}
-    tv = {c: c if c in present else default for c, default in TV_COLUMNS.items()}
-    libraries = {}
-    for name, status, n in db.execute(
-            f"SELECT COALESCE({tv['library']}, 'Other'), status, COUNT(*) FROM files "
-            "GROUP BY 1, 2 ORDER BY 1"):
-        libraries.setdefault(name, dict.fromkeys(STATUSES, 0))[status] = n
-    checking = [r["title"] for r in db.execute(
-        "SELECT title FROM files WHERE status = 'checking' ORDER BY title LIMIT 10")]
+    return {c: c if c in present else default for c, default in ADDED_COLUMNS.items()}
+
+
+def files_with(db, col, statuses):
+    marks = ",".join("?" * len(statuses))
     files = {r["id"]: {**dict(r), "subtitles": []} for r in db.execute(
         "SELECT id, path, title, duration_s, status, reason, message, checked_at, "
-        f"{tv['kind']} AS kind, {tv['series']} AS series, {tv['season']} AS season, "
-        f"{tv['episode']} AS episode, {tv['episode_end']} AS episode_end, "
-        f"COALESCE({tv['library']}, 'Other') AS library FROM files "
-        "WHERE status IN ('needs_attention', 'could_not_check')")}
+        f"{col['kind']} AS kind, {col['series']} AS series, {col['season']} AS season, "
+        f"{col['episode']} AS episode, {col['episode_end']} AS episode_end, "
+        f"COALESCE({col['library']}, 'Other') AS library FROM files "
+        f"WHERE status IN ({marks})", statuses)}
     for r in db.execute(
             "SELECT s.file_id, s.source, s.stream_index, s.sub_path, s.codec, s.language, "
             "s.title, s.forced, s.status, s.reason, s.message, s.offset_s, s.drift_s, "
             "s.max_offset_s, s.confidence, s.confidence_level "
             "FROM subtitles s JOIN files f ON f.id = s.file_id "
-            "WHERE f.status IN ('needs_attention', 'could_not_check') ORDER BY s.id"):
+            f"WHERE f.status IN ({marks}) ORDER BY s.id", statuses):
         sub = dict(r)
         files[sub.pop("file_id")]["subtitles"].append(sub)
+    return list(files.values())
 
+
+def read_results(db):
+    """The scan row, counts per library and status, and the files that are not in sync."""
+    col = start_reading(db)
+    scan = db.execute(
+        "SELECT state, started_at, finished_at, heartbeat_at, next_scan_at, message "
+        "FROM scan WHERE id = 1").fetchone()
+    libraries = {}
+    for name, status, n in db.execute(
+            f"SELECT COALESCE({col['library']}, 'Other'), status, COUNT(*) FROM files "
+            "GROUP BY 1, 2 ORDER BY 1"):
+        libraries.setdefault(name, dict.fromkeys(STATUSES, 0))[status] = n
     return {
         "scan": dict(scan) if scan else None,
         "libraries": [{"name": name, "counts": c} for name, c in libraries.items()],
-        "checking": checking,
-        "files": list(files.values()),
+        "checking": [r["title"] for r in db.execute(
+            "SELECT title FROM files WHERE status = 'checking' ORDER BY title LIMIT 10")],
+        "requested": db.execute(
+            f"SELECT COUNT(*) FROM files WHERE {col['requested_at']} IS NOT NULL").fetchone()[0],
+        "last_checked": db.execute("SELECT MAX(checked_at) FROM files").fetchone()[0],
+        "files": files_with(db, col, ("needs_attention", "could_not_check")),
     }
 
 
-def load_sample():
+def read_in_sync(db):
+    """Kept apart from the rest, because on a full library this is nearly every video."""
+    return {"files": files_with(db, start_reading(db), ("in_sync",))}
+
+
+def read_folder(db, folder):
+    """What is known about each entry of a folder: {name: {"counts", "requested", ...}}."""
+    col = start_reading(db)
+    start = folder + "/"
+    entries = {}
+    for r in db.execute(
+            f"SELECT path, status, reason, checked_at, {col['requested_at']} AS requested_at "
+            "FROM files WHERE path >= ? AND path < ?", (start, folder + "0")):  # "0" follows "/"
+        name, _, deeper = r["path"][len(start):].partition("/")
+        e = entries.setdefault(name, {"counts": {}, "requested": 0})
+        e["counts"][r["status"]] = e["counts"].get(r["status"], 0) + 1
+        e["requested"] += r["requested_at"] is not None
+        if not deeper:
+            e["reason"], e["checked_at"] = r["reason"], r["checked_at"]
+    return entries
+
+
+def load_sample(read):
     db = sample.build()
     try:
-        return read_results(db)
+        return read(db)
     finally:
         db.close()
 
 
-def load_live():
+def load_live(read):
     # The checker may be mid-write; a read-only reader can only wait and try again.
     for attempt in range(4):
         db = open_results(DB_PATH)
         try:
-            return read_results(db)
+            return read(db)
         except sqlite3.OperationalError as e:
             if attempt == 3:
                 raise ResultsError("unreadable", f"The results file could not be read ({e}).")
@@ -120,53 +155,127 @@ def load_live():
 # the checker from ever writing. One read at a time, reused briefly, always leaves it a gap.
 CACHE_S = 2
 _read_lock = threading.Lock()
-_cached = {"at": float("-inf"), "results": None}
+_cached = {}
 
 
-def load_results(use_sample):
+def load(read, use_sample=False):
     if use_sample:
-        return load_sample()
+        return load_sample(read)
     with _read_lock:
-        if time.monotonic() - _cached["at"] > CACHE_S:
-            _cached["results"] = load_live()
-            _cached["at"] = time.monotonic()
-        return _cached["results"]
+        at, results = _cached.get(read, (float("-inf"), None))
+        if time.monotonic() - at > CACHE_S:
+            results = load_live(read)
+            _cached[read] = (time.monotonic(), results)
+        return results
+
+
+def load_folder(folder):
+    with _read_lock:
+        return load_live(lambda db: read_folder(db, folder))
 
 
 # ---- Web server ----
 
-def status_payload(use_sample):
+def results_payload(read, use_sample):
     payload = {
         "sample": use_sample,
         "now": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "error": None,
     }
     try:
-        payload.update(load_results(use_sample))
+        payload.update(load(read, use_sample))
     except ResultsError as e:
         payload["error"] = {"code": e.code, "message": str(e)}
     except (sqlite3.Error, OSError) as e:
         payload["error"] = {"code": "unreadable",
                             "message": f"The results file could not be opened ({e})."}
+    if read is read_results:
+        payload["waiting"] = [] if use_sample else media.waiting()
+    return payload
+
+
+def browse_payload(path, results_only):
+    """A folder's entries and what is known about them. With results_only the disk is left alone."""
+    payload = {"path": path}
+    if not results_only:
+        payload["entries"] = media.listing(path)
+    elif path:
+        media.allowed(path)
+    try:
+        if path:
+            payload["results"] = load_folder(path)
+        else:
+            payload["results"] = {}
+            for root in media.roots():
+                known = list(load_folder(root).values())
+                counts = {}
+                for e in known:
+                    for status, n in e["counts"].items():
+                        counts[status] = counts.get(status, 0) + n
+                payload["results"][media.library_name(root)] = {
+                    "counts": counts, "requested": sum(e["requested"] for e in known)}
+    except (ResultsError, sqlite3.Error, OSError):
+        payload["results"] = {}  # browsing still works before the first results exist
+    payload["waiting"] = media.waiting()
     return payload
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
+        query = {k: v[0] for k, v in parse_qs(url.query).items()}
+        use_sample = query.get("sample") == "1"
         if url.path == "/":
             self.reply(200, "text/html; charset=utf-8", (HERE / "index.html").read_bytes())
         elif url.path == "/api/status":
-            use_sample = parse_qs(url.query).get("sample") == ["1"]
-            body = json.dumps(status_payload(use_sample)).encode()
-            self.reply(200, "application/json", body)
+            self.reply_json(200, results_payload(read_results, use_sample))
+        elif url.path == "/api/in-sync":
+            self.reply_json(200, results_payload(read_in_sync, use_sample))
+        elif url.path == "/api/browse":
+            self.reply_or_error(lambda: browse_payload(query.get("path", ""), query.get("results") == "1"))
         elif url.path == "/healthz":
             self.reply(200, "text/plain", b"ok")
         else:
             self.reply(404, "text/plain", b"Not found")
 
+    def do_POST(self):
+        if self.path != "/api/check":
+            return self.reply(404, "text/plain", b"Not found")
+        # Another website open in the same browser cannot send this type without permission,
+        # which this server never gives, so it cannot start checks.
+        if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+            return self.reply_json(415, {"error": "Send JSON."})
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+            if not 0 < length <= 8192:
+                raise ValueError
+            path = json.loads(self.rfile.read(length))["path"]
+        except (ValueError, KeyError, TypeError):
+            self.close_connection = True
+            return self.reply_json(400, {"error": "The request was not understood."})
+
+        def accept():
+            media.request_check(path)
+            return {"waiting": media.waiting()}
+        self.reply_or_error(accept)
+
+    def reply_or_error(self, make):
+        try:
+            code, payload = 200, make()
+        except media.BrowseError as e:
+            code, payload = e.code, {"error": str(e)}
+        self.reply_json(code, payload)
+
+    def reply_json(self, code, payload):
+        self.reply(code, "application/json", json.dumps(payload).encode())
+
     def reply(self, code, content_type, body):
+        packed = len(body) > 2000 and "gzip" in self.headers.get("Accept-Encoding", "")
+        if packed:
+            body = gzip.compress(body, 3)
         self.send_response(code)
+        if packed:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")

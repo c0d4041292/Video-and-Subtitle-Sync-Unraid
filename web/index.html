@@ -91,8 +91,8 @@ tr.file > td:first-child { padding-left: 8px; }
 .name::before { content: ""; flex: none; width: 6px; height: 6px; margin: 7px 3px 0 2px;
   border: solid var(--ink-2); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
 .name[aria-expanded=true]::before { transform: rotate(45deg); }
-.c-title { width: 32%; } .c-why { width: 28%; } .c-off { width: 15%; }
-.c-drift { width: 10%; } .c-conf { width: 8%; } .c-when { width: 10%; }
+.c-title { width: 29%; } .c-why { width: 26%; } .c-off { width: 14%; }
+.c-drift { width: 10%; } .c-conf { width: 11%; } .c-when { width: 10%; }
 
 /* Offset against the audio: centre line is the audio, left is early, right is late. */
 .track { display: block; position: relative; height: 6px; margin-top: 5px; max-width: 130px;
@@ -107,6 +107,24 @@ tr.episode > td:first-child { padding-left: 30px; }
 .detail.inner td { padding-left: 49px; }
 .detail ul { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 10px; }
 .path { font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--ink-2); }
+.act { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 4px 12px; cursor: pointer; }
+.act:hover { border-color: var(--ink-2); }
+.act:disabled { background: none; border-color: transparent; color: var(--ink-2); cursor: default; }
+.detail .act { margin-top: 12px; }
+.more { padding: 14px 0; text-align: center; }
+.hidden-text { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; white-space: nowrap; }
+
+.crumbs { padding: 12px 0; display: flex; flex-wrap: wrap; gap: 2px 8px; overflow-wrap: anywhere; }
+.crumbs button, .folder { all: unset; cursor: pointer; text-decoration: underline; text-underline-offset: 3px;
+  text-decoration-color: var(--line); }
+.crumbs button:hover, .folder:hover { text-decoration-color: currentColor; }
+.crumbs button:focus-visible, .folder:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.folder { font-weight: 600; }
+.browse th { padding: 9px 12px; border-top: 1px solid var(--line); }
+.browse th:nth-child(1) { width: 52%; } .browse th:nth-child(2) { width: 28%; } .browse th:nth-child(3) { width: 20%; }
+.browse td:last-child { text-align: right; }
+.browse .state { display: flex; gap: 7px; align-items: baseline; }
+.error { padding: 10px 14px; border-radius: 6px; background: var(--note); margin-bottom: 12px; }
 .empty { padding: 36px 12px; background: var(--surface); text-align: center; color: var(--ink-2); }
 .foot { margin-top: 12px; font-size: 13px; color: var(--ink-2); }
 
@@ -115,6 +133,9 @@ tr.episode > td:first-child { padding-left: 30px; }
   .c-drift, .c-conf, .c-when, .c-why { display: none; }
   .c-title { width: 64%; } .c-off { width: 36%; }
   .failed .c-title { width: 48%; } .failed .c-why { display: table-cell; width: 52%; }
+  .synced .c-title { width: 64%; }
+  .browse th:nth-child(1) { width: 44%; } .browse th:nth-child(2) { width: 26%; } .browse th:nth-child(3) { width: 30%; }
+  .tabs { gap: 4px 18px; flex-wrap: wrap; }
   .counts { gap: 12px 28px; }
   .headline b { font-size: 42px; }
   .filters { width: 100%; }
@@ -147,11 +168,21 @@ tr.episode > td:first-child { padding-left: 30px; }
           <input id="find" type="search" placeholder="Find a title" aria-label="Find a title">
         </div>
       </div>
+      <div id="browser" hidden>
+        <nav class="crumbs" id="crumbs" aria-label="Folder"></nav>
+        <p class="error" id="browse-error" role="status" hidden></p>
+        <table class="browse" id="browse-table">
+          <thead><tr><th scope="col">Name</th><th scope="col">Result</th><th scope="col"><span class="hidden-text">Check</span></th></tr></thead>
+          <tbody id="entries"></tbody>
+        </table>
+        <p class="empty" id="browse-empty" hidden></p>
+      </div>
       <table id="table">
         <thead><tr id="head"></tr></thead>
         <tbody id="rows"></tbody>
       </table>
       <p class="empty" id="empty" hidden></p>
+      <p class="more" id="more" hidden></p>
       <p class="foot" id="foot"></p>
     </section>
   </div>
@@ -160,26 +191,36 @@ tr.episode > td:first-child { padding-left: 30px; }
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-const REFRESH_MS = 15000, STALLED_S = 300, TRACK_S = 5;
+const REFRESH_MS = 15000, BUSY_MS = 4000, PAGE = 300, STALLED_S = 300, TRACK_S = 5;
 const isSample = new URLSearchParams(location.search).get("sample") === "1";
 
 const PROBLEM = {
   offset: "Constant shift", drift: "Gets steadily worse", jump: "Jumps partway through",
   no_subtitles: "No subtitles", no_audio: "No audio", too_few_lines: "Too few lines",
   unclear: "No clear match", unsupported_subtitle: "Unsupported subtitles", read_error: "File could not be read",
+  multiple_subtitles: "More than one English subtitle", no_english_subtitles: "No English subtitles",
+  no_english_audio: "No English audio",
 };
 const LIBRARY = { TVShows: "TV shows" };
 const libraryName = n => LIBRARY[n] || n;
 const TABS = [
   ["needs_attention", "Needs attention"],
   ["could_not_check", "Could not check"],
+  ["in_sync", "In sync"],
+  ["browse", "Browse media"],
 ];
+const FIRST_SORT = {
+  needs_attention: { key: "offset", dir: -1 }, could_not_check: { key: "title", dir: 1 }, in_sync: { key: "checked", dir: -1 },
+};
 const EMPTY = {
   needs_attention: "Nothing checked so far needs attention.",
   could_not_check: "Everything checked so far gave a usable answer.",
+  in_sync: "Nothing has been found in sync yet.",
 };
 
-let data = null, library = "", tab = "needs_attention", sort = { key: "offset", dir: -1 };
+let data = null, library = "", tab = "needs_attention", sort = FIRST_SORT.needs_attention, limit = PAGE;
+let inSync = { files: null, version: "" };  // loaded only when that list is open
+let folder = { path: "", roots: [], entries: null, results: {}, waiting: [], error: "" }, confirming = "";
 const open = new Set();
 
 function el(tag, props = {}, ...kids) {
@@ -224,11 +265,11 @@ function confidenceText(s) {
 /* A file is listed by its worst subtitle: the one furthest from the audio. */
 const size = s => Math.abs(s.max_offset_s ?? s.offset_s ?? 0);
 function worst(file) {
-  return file.subtitles.filter(s => s.status === file.status)
-    .reduce((a, b) => a && size(a) >= size(b) ? a : b, null) || {};
+  const same = file.subtitles.filter(s => s.status === file.status);
+  return (same.length ? same : file.subtitles).reduce((a, b) => a && size(a) >= size(b) ? a : b, null) || {};
 }
 
-/* Flagged episodes of one series share a row that opens to list them. */
+/* Listed episodes of one series share a row that opens to list them. */
 function groupSeries(files) {
   const series = new Map(), out = [];
   for (const f of files) {
@@ -273,6 +314,7 @@ const COLUMNS = {
 const TAB_COLUMNS = {
   needs_attention: ["title", "why", "offset", "drift", "confidence", "checked"],
   could_not_check: ["title", "why", "checked"],
+  in_sync: ["title", "offset", "drift", "confidence", "checked"],
 };
 
 function compare(a, b) {
@@ -342,9 +384,151 @@ function subtitleItem(s) {
     s.sub_path ? el("div", { className: "path" }, s.sub_path) : null);
 }
 
+async function getJson(url, options) {
+  const r = await fetch(url, options);
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.error || "The server did not answer properly.");
+  return body;
+}
+
+const isWaiting = path => folder.waiting.some(p => path === p || path.startsWith(p + "/"));
+
+function checkButton(path, label, state) {
+  if (state) return el("button", { className: "act", disabled: true }, state);
+  const button = el("button", { className: "act", "data-id": "check:" + path }, label);
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      const { waiting } = await getJson("/api/check", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path }) });
+      folder.waiting = waiting; folder.error = ""; confirming = "";
+      renderView();
+      schedule(BUSY_MS);
+    } catch (err) {
+      button.disabled = false;
+      if (tab === "browse") { folder.error = err.message; renderFolder(); } else showAlert(err.message);
+    }
+  });
+  return button;
+}
+
+/* ---- Browse media ---- */
+const STATUS = { in_sync: "In sync", needs_attention: "Needs attention", could_not_check: "Could not check", pending: "Not checked yet", checking: "Checking now" };
+
+function resultCell(entry, known) {
+  const td = el("td", {});
+  const found = Object.keys(STATUS).filter(k => known?.counts[k]);
+  if (!found.length) {
+    td.append(el("span", { className: "quiet" }, entry.folder ? "Nothing checked yet" : "Not checked yet"));
+    return td;
+  }
+  const single = found.length === 1 && known.counts[found[0]] === 1;
+  td.append(...found.map(k => el("div", { className: "state" },
+    el("span", { className: "key " + (k === "pending" || k === "checking" ? "remaining" : k), "aria-hidden": "true" }),
+    el("span", { className: "num" }, single ? STATUS[k] : `${STATUS[k]} (${count(known.counts[k])})`))));
+  if (known.reason) td.append(el("div", { className: "quiet" }, PROBLEM[known.reason] || ""));
+  return td;
+}
+
+function entryRow(entry) {
+  const known = folder.results[entry.name];
+  const state = known?.requested && known.counts.checking ? "Checking now" : isWaiting(entry.path) || known?.requested ? "Queued" : "";
+  let action;
+  if (entry.library && !state && confirming !== entry.path) {
+    // A whole library can take days, so it takes a second click.
+    action = el("button", { className: "act", "data-id": "check:" + entry.path, onclick: () => { confirming = entry.path; renderFolder(); } }, "Check all");
+  } else {
+    const done = known && !known.counts.pending && !known.counts.checking;
+    action = checkButton(entry.path, entry.library ? "Yes, check it all" : done ? "Check again" : "Check", state);
+  }
+  return el("tr", {},
+    el("td", {}, entry.folder
+      ? el("button", { className: "folder", "data-id": entry.path, onclick: () => openFolder(entry.path) }, entry.library ? libraryName(entry.name) : entry.name)
+      : entry.name),
+    resultCell(entry, known), el("td", {}, action));
+}
+
+function renderFolder() {
+  const focused = document.activeElement?.dataset?.id;
+  const root = folder.roots.find(r => folder.path === r.path || folder.path.startsWith(r.path + "/"));
+  const steps = [["", "Libraries"]];
+  if (root) {
+    let p = root.path;
+    steps.push([p, libraryName(root.name)]);
+    for (const name of folder.path.slice(p.length).split("/").filter(Boolean)) steps.push([p += "/" + name, name]);
+  }
+  $("crumbs").replaceChildren(...steps.flatMap(([p, name], i) => i === steps.length - 1
+    ? [el("strong", { "aria-current": "page" }, name)]
+    : [el("button", { onclick: () => openFolder(p) }, name), el("span", { className: "quiet", "aria-hidden": "true" }, "/")]));
+
+  $("browse-error").hidden = !folder.error;
+  $("browse-error").textContent = folder.error;
+  const wanted = $("find").value.trim().toLowerCase();
+  const shown = (folder.entries || []).filter(e => e.name.toLowerCase().includes(wanted));
+  $("entries").replaceChildren(...shown.slice(0, limit).map(entryRow));
+  $("browse-table").hidden = !shown.length;
+  $("browse-empty").hidden = !!shown.length || !!folder.error;
+  $("browse-empty").textContent = !folder.entries ? "Opening the folder. This can take a few seconds if the disk was asleep."
+    : folder.entries.length ? "Nothing here matches that search." : "There are no videos in this folder.";
+  showMore(shown.length, renderFolder);
+  if (focused) document.querySelector(`[data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+}
+
+async function openFolder(path) {
+  folder = { ...folder, path, entries: null, results: {}, error: "" };
+  confirming = ""; limit = PAGE; $("find").value = "";
+  renderFolder();
+  try {
+    const got = await getJson("/api/browse?path=" + encodeURIComponent(path));
+    if (folder.path !== path) return;  // another folder was opened meanwhile
+    folder = { ...folder, ...got };
+    if (!path) folder.roots = got.entries;
+  } catch (err) {
+    if (folder.path !== path) return;
+    folder.entries = []; folder.error = err.message;
+  }
+  if (tab === "browse") renderFolder();
+}
+
+/* Only the results are read again, so that an open page does not keep the disks awake. */
+async function refreshFolder() {
+  const path = folder.path;
+  if (!folder.entries || folder.error) return;
+  const got = await getJson("/api/browse?results=1&path=" + encodeURIComponent(path));
+  if (folder.path === path) folder = { ...folder, results: got.results, waiting: got.waiting };
+}
+
+function showMore(total, render) {
+  $("more").hidden = total <= limit;
+  $("more").replaceChildren(el("button", { className: "act", onclick: () => { limit += PAGE; render(); } },
+    `Show more (${count(total - limit)} left)`));
+}
+
+async function loadInSync() {
+  const version = `${addCounts(data.libraries).in_sync} ${data.last_checked}`;
+  if (inSync.version === version) return;
+  const got = await getJson("/api/in-sync" + (isSample ? "?sample=1" : ""));
+  if (got.error) return;
+  got.files.forEach(f => f.worst = worst(f));
+  inSync = { files: got.files, version };
+}
+
+function renderView() {
+  const browsing = tab === "browse";
+  $("browser").hidden = !browsing;
+  $("library").hidden = browsing || data.libraries.length < 2;
+  $("find").placeholder = browsing ? "Find in this folder" : "Find a title";
+  $("find").setAttribute("aria-label", $("find").placeholder);
+  if (!browsing) return renderRows();
+  $("table").hidden = $("empty").hidden = true;
+  $("foot").textContent = "";
+  renderFolder();
+}
+
 function renderRows() {
   const wanted = $("find").value.trim().toLowerCase();
-  const inTab = data.files.filter(f => f.status === tab && (!library || f.library === library));
+  const loading = tab === "in_sync" && !inSync.files;
+  const inTab = (tab === "in_sync" ? inSync.files || [] : data.files).filter(f => f.status === tab && (!library || f.library === library));
   const shown = groupSeries(inTab.filter(f => `${f.title} ${f.series || ""}`.toLowerCase().includes(wanted))).sort(compare);
   const cols = TAB_COLUMNS[tab];
   const focused = document.activeElement?.dataset?.id;
@@ -356,16 +540,18 @@ function renderRows() {
     if (f.episodes) return [row, ...f.episodes.sort(byEpisode).flatMap(e => rows(e, true))];
     return [row, el("tr", { className: inner ? "detail inner" : "detail" }, el("td", { colSpan: cols.length },
       el("div", { className: "path" }, f.path),
-      f.subtitles.length ? el("ul", {}, ...f.subtitles.map(subtitleItem)) : null))];
+      f.subtitles.length ? el("ul", {}, ...f.subtitles.map(subtitleItem)) : null,
+      isSample ? null : checkButton(f.path, "Check again", isWaiting(f.path) ? "Queued" : "")))];
   }
-  $("table").className = tab === "could_not_check" ? "failed" : "";
-  $("rows").replaceChildren(...shown.flatMap(f => rows(f, false)));
-  if (focused) document.querySelector(`.name[data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+  $("table").className = { could_not_check: "failed", in_sync: "synced" }[tab] || "";
+  $("rows").replaceChildren(...shown.slice(0, limit).flatMap(f => rows(f, false)));
+  if (focused) document.querySelector(`[data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 
   $("table").hidden = !shown.length;
   $("empty").hidden = !!shown.length;
-  $("empty").textContent = inTab.length ? "No title here matches that search." : EMPTY[tab];
-  $("foot").textContent = tab === "needs_attention" && shown.length
+  showMore(shown.length, renderRows);
+  $("empty").textContent = loading ? "Loading the list." : inTab.length ? "No title here matches that search." : EMPTY[tab];
+  $("foot").textContent = tab !== "could_not_check" && shown.length
     ? `Late means subtitles appear after the words are spoken. The small bars show the worst offset, up to ${TRACK_S} seconds either way. Drift is how much the offset changes from start to end.` : "";
 }
 
@@ -383,14 +569,17 @@ function renderHead() {
 }
 
 function renderTabs() {
-  $("tabs").replaceChildren(...TABS.map(([key, label]) =>
+  const counts = libraryCounts();
+  $("tabs").replaceChildren(...TABS.filter(([key]) => key !== "browse" || !isSample).map(([key, label]) =>
     el("button", { "aria-pressed": String(tab === key), onclick: () => {
+      if (tab !== key) { $("find").value = ""; limit = PAGE; }
       tab = key;
-      if (!TAB_COLUMNS[tab].includes(sort.key)) sort = { key: "title", dir: 1 };
-      else if (key === "needs_attention") sort = { key: "offset", dir: -1 };
-      renderTabs(); renderHead(); renderRows();
+      if (key !== "browse") { sort = FIRST_SORT[key]; renderHead(); }
+      renderTabs(); renderView();
+      if (key === "browse" && !folder.entries) openFolder(folder.path);
+      if (key === "in_sync") loadInSync().then(() => tab === key && renderRows(), lostContact);
       $("tabs").querySelector("[aria-pressed=true]").focus();
-    } }, `${label} (${count(libraryCounts()[key])})`)));
+    } }, key === "browse" ? label : `${label} (${count(counts[key])})`)));
 }
 
 function addCounts(list) {
@@ -421,7 +610,7 @@ function renderProgress() {
     el("div", {}, el("dt", {}, i > 1 ? el("span", { className: "key " + k }) : null, label), el("dd", {}, count(c[k])))));
 
   const many = data.libraries.length > 1;
-  $("libs").hidden = $("library").hidden = !many;
+  $("libs").hidden = !many;
   $("libs").replaceChildren(...data.libraries.flatMap(l => {
     const n = addCounts([l]);
     return [el("span", {}, libraryName(l.name)), el("div", { className: "bar", "aria-hidden": "true" }, ...segments(n)),
@@ -437,6 +626,9 @@ function renderProgress() {
 function scanLine() {
   const s = data.scan;
   if (!s) return "No scan has started yet.";
+  return scanState(s) + (data.requested || data.waiting.length ? " Checks you asked for are still waiting or running." : "");
+}
+function scanState(s) {
   if (s.state === "listing") return "Looking for videos. The total is still growing.";
   if (s.state === "checking") {
     const now = data.checking.length ? ` Now checking ${data.checking.join(", ")}.` : "";
@@ -469,24 +661,31 @@ function render() {
   data.files.forEach(f => f.worst = worst(f));
   $("scan").textContent = scanLine();
   showAlert(alertText());
-  renderProgress(); renderRows();
+  renderProgress(); renderView();
   if (!$("head").children.length) renderHead();
   const tabFocused = $("tabs").contains(document.activeElement);
   renderTabs();
   if (tabFocused) $("tabs").querySelector("[aria-pressed=true]").focus();
 }
 
+function lostContact(e) {
+  console.error(e);
+  showAlert("The status page has lost contact with the server. It will keep trying.");
+}
+
+let timer;
+function schedule(ms) { clearTimeout(timer); timer = setTimeout(refresh, ms); }
 async function refresh() {
   try {
-    const r = await fetch("/api/status" + (isSample ? "?sample=1" : ""));
-    if (!r.ok) throw new Error(r.status);
-    data = await r.json();
+    data = await getJson("/api/status" + (isSample ? "?sample=1" : ""));
+    if (!data.error) {
+      folder.waiting = data.waiting;
+      if (tab === "browse") await refreshFolder();
+      if (tab === "in_sync") await loadInSync();
+    }
     render();
-  } catch (e) {
-    console.error(e);
-    showAlert("The status page has lost contact with the server. It will keep trying.");
-  }
-  setTimeout(refresh, REFRESH_MS);
+  } catch (e) { lostContact(e); }
+  schedule(data?.requested || data?.waiting?.length ? BUSY_MS : REFRESH_MS);
 }
 
 $("rows").addEventListener("click", e => {
@@ -497,8 +696,8 @@ $("rows").addEventListener("click", e => {
   renderRows();
   document.querySelector(`.name[data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
 });
-$("library").addEventListener("change", e => { library = e.target.value; renderTabs(); renderRows(); });
-$("find").addEventListener("input", () => data && !data.error && renderRows());
+$("library").addEventListener("change", e => { library = e.target.value; limit = PAGE; renderTabs(); renderRows(); });
+$("find").addEventListener("input", () => { limit = PAGE; if (data && !data.error) renderView(); });
 refresh();
 </script>
 </body>

@@ -15,7 +15,7 @@ CREATE TABLE files (
   size_bytes INTEGER NOT NULL, mtime REAL NOT NULL, subs_signature TEXT NOT NULL,
   duration_s REAL, status TEXT NOT NULL, reason TEXT, message TEXT, checked_at TEXT,
   kind TEXT NOT NULL DEFAULT 'movie', series TEXT, season INTEGER, episode INTEGER,
-  episode_end INTEGER, library TEXT);
+  episode_end INTEGER, library TEXT, requested_at TEXT);
 CREATE TABLE subtitles (
   id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
   source TEXT NOT NULL, stream_index INTEGER, sub_path TEXT, codec TEXT, language TEXT,
@@ -88,7 +88,9 @@ def build():
             subtitle(fid, "could_not_check", reason, message, source="embedded",
                      codec="hdmv_pgs_subtitle")
     for n in range(146):
-        add(f"Sample Movie {n + 1:03}", "in_sync", checked=ago(hours=1))
+        fid = add(f"Sample Movie {n + 1:03}", "in_sync", checked=ago(hours=1, minutes=n))
+        subtitle(fid, "in_sync", None, None, source="embedded",
+                 numbers=((n % 5 - 2) / 10, 0.0, (n % 5 - 2) / 10, 0.95, "high"))
     add("Sample Movie 147", "checking")
     add("Sample Movie 148", "checking")
     for n in range(90):
@@ -105,6 +107,8 @@ def build():
         db.execute("UPDATE files SET path = ?, kind = 'episode', series = ?, season = ?, "
                    "episode = ?, library = ? WHERE id = ?",
                    (f"{folder}/{title}.mkv", series, season, number, library, fid))
+        if status == "in_sync":
+            numbers = (0.1, 0.0, 0.1, 0.94, "high")
         if numbers[0] is not None:
             subtitle(fid, status, reason, message, source="embedded", numbers=numbers)
 

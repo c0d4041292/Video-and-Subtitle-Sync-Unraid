@@ -1,0 +1,111 @@
+"""The status page's server: browsing stays inside the libraries, and requests reach the checker's folder."""
+import json
+import os
+import sys
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.path.join(HERE, "..", "web"), os.path.join(HERE, "..")]
+import media                                      # noqa: E402
+import sample                                     # noqa: E402
+import server                                     # noqa: E402
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch):
+    movies, anime = tmp_path / "media" / "Films", tmp_path / "media" / "Anime"
+    (movies / "One (2001)" / "Extras").mkdir(parents=True)
+    (anime / "Show").mkdir(parents=True)
+    (tmp_path / "secret").mkdir()
+    (tmp_path / "secret" / "x.mkv").touch()
+    (tmp_path / "media" / "Films2").mkdir()
+    for n in ("One (2001).mkv", "One (2001).en.srt", "One (2001)-trailer.mkv"):
+        (movies / "One (2001)" / n).touch()
+    (movies / "link").symlink_to(tmp_path / "secret")
+    monkeypatch.setenv("MEDIA_PATHS", f"{movies}:{anime}")
+    monkeypatch.setenv("SKIP_LIBRARIES", "anime")
+    monkeypatch.setattr(media, "CONFIG_DIR", str(tmp_path / "config"))
+    (tmp_path / "config").mkdir()
+    monkeypatch.setattr(server, "DB_PATH", str(tmp_path / "config" / "results.db"))
+    server._cached.clear()
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    def call(path, body=None, kind="application/json"):
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{httpd.server_port}{path}", data, {"Content-Type": kind})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, json.load(e)
+    call.movies, call.root = str(movies), tmp_path
+    yield call
+    httpd.shutdown()
+
+
+def browse(site, path, extra=""):
+    return site("/api/browse?path=" + urllib.request.quote(str(path)) + extra)
+
+
+def test_same_rules_as_checker():
+    checker = pytest.importorskip("subsync.__main__")
+    for name in ("VIDEO", "EXTRAS", "EXTRA_END"):
+        assert getattr(media, name) == getattr(checker, name)
+
+
+def test_browse(site):
+    assert [e["name"] for e in site("/api/browse")[1]["entries"]] == ["Films"]       # Anime is left out
+    assert [e["name"] for e in browse(site, site.movies)[1]["entries"]] == ["One (2001)"]
+    inside = browse(site, site.movies + "/One (2001)")[1]["entries"]
+    assert [(e["name"], e["folder"]) for e in inside] == [("One (2001).mkv", False)]
+
+
+def test_nothing_outside_the_libraries(site):
+    m = site.movies
+    for p in ("/", "/etc", m + "/..", m + "/../../secret", m + "/link", m + "2", m + "/", "/movies\0",
+              str(site.root / "media" / "Anime"), str(site.root / "media" / "Anime" / "Show")):
+        assert browse(site, p)[0] == 403, p
+        assert browse(site, p, "&results=1")[0] == 403, p
+        assert site("/api/check", {"path": p})[0] == 403, p
+    assert not (site.root / "config" / "requests").exists()
+
+
+def test_check_request(site):
+    path = site.movies + "/One (2001)"
+    assert site("/api/check", {"path": path}) == (200, {"waiting": [path]})
+    assert site("/api/check", {"path": path})[0] == 200                              # asking twice queues once
+    files = os.listdir(site.root / "config" / "requests")
+    assert len(files) == 1 and files[0].endswith(".json")
+    assert json.loads((site.root / "config" / "requests" / files[0]).read_text()) == {"path": path}
+    assert site("/api/check", {"path": path + "/One (2001).mkv"})[0] == 200
+    assert site("/api/check", {"path": path + "/One (2001).en.srt"})[0] == 404
+    assert site("/api/check", {"path": path + "/gone.mkv"})[0] == 404
+
+
+def test_check_refuses_other_websites_and_nonsense(site):
+    assert site("/api/check", {"path": site.movies}, kind="text/plain")[0] == 415
+    for body in ({}, [], "x", {"path": 5}, {"path": ""}, {"path": None}):
+        assert site("/api/check", body)[0] == 400
+    assert not (site.root / "config" / "requests").exists()
+
+
+def test_results(site):
+    import sqlite3
+    db = sqlite3.connect(server.DB_PATH)
+    sample.build().backup(db)
+    path = site.movies + "/One (2001)/One (2001).mkv"
+    db.execute("UPDATE files SET path=?, requested_at='2026-01-01T00:00:00Z' WHERE title='Sample Movie 001'", (path,))
+    db.commit()
+    db.close()
+    status = site("/api/status")[1]
+    assert status["requested"] == 1 and {f["status"] for f in status["files"]} == {"needs_attention", "could_not_check"}
+    synced = site("/api/in-sync")[1]["files"]
+    assert len(synced) == sum(lib["counts"]["in_sync"] for lib in status["libraries"])
+    assert browse(site, site.movies)[1]["results"]["One (2001)"] == {"counts": {"in_sync": 1}, "requested": 1}
+    assert site("/api/browse")[1]["results"]["Films"]["counts"] == {"in_sync": 1}
