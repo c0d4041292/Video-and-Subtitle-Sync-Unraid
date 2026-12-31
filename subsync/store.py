@@ -36,9 +36,10 @@ RULES = 3                                 # version of the checking rules, kept 
 CHANGED = ("unclear", "jump")             # results that rules newer than the kept ones may improve
 # Columns of replacements: action is 'search', 'sync' or 'delete'. now_path is the file it ended up with. seen is the
 # timing of every subtitle that was tried, so that it is not searched for again. stamp is the version of now_path, as in
-# subs_signature. Both are NULL in rows from before they existed.
+# subs_signature. copy is the saved copy of the old subtitle, within the data folder. now_path, seen and stamp are NULL in
+# rows from before they existed. Rows are never removed: the finished ones are the page's history.
 ACTION_COLUMNS = {"action": "TEXT NOT NULL DEFAULT 'search'", "auto": "INTEGER NOT NULL DEFAULT 0", "now_path": "TEXT",
-                  "seen": "TEXT", "stamp": "TEXT"}
+                  "seen": "TEXT", "stamp": "TEXT", "copy": "TEXT"}
 SUBTITLE_COLUMNS = {"jump_at_s": "REAL"}
 
 
@@ -65,7 +66,7 @@ def known_paths(folder):
 class Store:
     def __init__(self, folder):
         os.makedirs(folder, exist_ok=True)
-        self.lock = threading.RLock()
+        self.lock, self.folder = threading.RLock(), folder
         self.noted = None
         self.db = sqlite3.connect(os.path.join(folder, "results.db"), timeout=30, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
@@ -90,6 +91,10 @@ class Store:
             if rows:
                 self.db.execute("UPDATE files SET status=:status,reason=:reason,message=:message WHERE id=:id",
                                 {**summary(rows), "id": f["id"]})
+        for r in self.db.execute("SELECT id, sub_path FROM replacements WHERE copy IS NULL AND state='done'").fetchall():
+            copy = os.path.join("replaced", str(r["id"]), os.path.basename(r["sub_path"]))
+            if os.path.exists(os.path.join(self.folder, copy)):
+                self.db.execute("UPDATE replacements SET copy=? WHERE id=?", (copy, r["id"]))
 
     def scan(self, **kw):
         kw["heartbeat_at"] = now()
@@ -176,6 +181,21 @@ class Store:
             for r in rows:
                 self.db.execute(f"INSERT INTO subtitles (file_id,{','.join(r)}) VALUES (?{',?' * len(r)})",
                                 (fid, *r.values()))
+
+    def still_holds(self, path, before, found):
+        """The same subtitle was put back, so the kept result goes for the files as they are now. before and found: as
+        for add(). Returns False if there was a check in between, or one is waiting or running."""
+        with self.lock, self.db:
+            return self.db.execute("UPDATE files SET subs_signature=? WHERE path=? AND size_bytes=? AND mtime=? AND "
+                                   "subs_signature=? AND status NOT IN ('pending','checking')",
+                                   (found[3], path, *before[1:])).rowcount == 1
+
+    def is_current(self, path, found):
+        """Whether the kept result is about the files as they are now."""
+        with self.lock:
+            r = self.db.execute("SELECT size_bytes,mtime,subs_signature FROM files WHERE path=? AND "
+                                "status NOT IN ('pending','checking')", (path,)).fetchone()
+            return r is not None and tuple(r) == tuple(found[1:])
 
     def add_replacement(self, path, sub_path, action="search", auto=False):
         """Work on a subtitle. Ignored if some is under way for this video, or the subtitle is not in the results."""

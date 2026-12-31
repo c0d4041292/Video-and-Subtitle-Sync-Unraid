@@ -63,6 +63,11 @@ def details(path, root, alone):
     return describe(path, root), st.st_size, st.st_mtime, signature(externals(path, alone))
 
 
+def look(path):
+    folder = os.path.dirname(path)
+    return details(path, root_of(path), sum(is_video(n) for n in os.listdir(folder)) == 1)
+
+
 def list_videos(known=()):
     """known: videos with a result, which stay included when only.txt limits the scan, so that changes are noticed.
 
@@ -274,7 +279,7 @@ def main():
             except Exception:                     # a full disk, for example; try again shortly
                 log.exception("Could not take in check requests")
     threading.Thread(target=watch, daemon=True).start()
-    threading.Thread(target=Replacer(store, stop, root_of, lambda p: accept(store, p)).run, daemon=True).start()
+    threading.Thread(target=Replacer(store, stop, root_of, lambda p: accept(store, p), look).run, daemon=True).start()
 
     def loop():
         while not stop.is_set():
