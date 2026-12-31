@@ -57,6 +57,19 @@ about 30 KB per movie in the data folder, and never more than 200 MB in all.
 
 Bazarr's own rules still apply. With a high minimum score it will often find nothing else.
 
+## Hear from Radarr and Sonarr (optional)
+They can report every video that comes in, is upgraded, renamed or deleted. In each app open Settings > Connect, add a
+**Webhook** with method POST and the address `http://<server address>:8585/api/webhook`, turn on every trigger about files being
+imported, upgraded, renamed or deleted, and press Test. The app's Settings page shows when each was last heard from.
+
+A new video is checked ahead of the scan, once it and its subtitles have stayed the same for 10 minutes, since Tdarr may still
+convert it or Bazarr may still add a subtitle. For two weeks it is looked at again, every 10 minutes at first and every 6 hours
+later on, and checked again if it changed. Renamed videos keep their result, and deleted ones leave the lists. What is on the disk
+decides, so a wrong message can do no harm.
+
+Radarr and Sonarr must see the media under the same paths as this app: movies in `/movies`, shows in `/tv/<folder name>`. If
+they do not, the Settings page says so.
+
 ## Update, or change a setting
 Run the same command again. With no folders given, it reuses the settings of the last install:
 

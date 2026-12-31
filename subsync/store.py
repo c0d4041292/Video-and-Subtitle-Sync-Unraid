@@ -23,6 +23,8 @@ CREATE INDEX IF NOT EXISTS subtitles_file ON subtitles(file_id);
 CREATE TABLE IF NOT EXISTS replacements (id INTEGER PRIMARY KEY, path TEXT NOT NULL, sub_path TEXT NOT NULL,
   state TEXT NOT NULL, result TEXT, message TEXT, requested_at TEXT NOT NULL, finished_at TEXT, undo TEXT);
 CREATE TABLE IF NOT EXISTS auto_search (id INTEGER PRIMARY KEY CHECK (id = 1), waiting INTEGER NOT NULL, next_at TEXT);
+CREATE TABLE IF NOT EXISTS arrivals (path TEXT PRIMARY KEY, app TEXT NOT NULL, gone INTEGER NOT NULL, seen_at REAL NOT NULL,
+  next_at REAL NOT NULL, signature TEXT, changed_at REAL, settled INTEGER NOT NULL DEFAULT 0);
 PRAGMA user_version = 1;
 """
 # The log of finished checks, which outlives the videos. The page reads the history view, which adds the finished work on
@@ -212,6 +214,8 @@ class Store:
     def finish(self, fid, cols, rows):
         cols = {"english_subtitles": None, "check_type": "full", "full_reason": None, **cols, "checked_at": now(), "rules": RULES, "id": fid}
         with self.lock, self.db:
+            if not self.db.execute("SELECT 1 FROM files WHERE id=?", (fid,)).fetchone():
+                return                            # deleted or replaced while it was being checked
             self._log(cols)
             self.db.execute("UPDATE files SET duration_s=:duration_s,status=:status,reason=:reason,message=:message,"
                             "checked_at=:checked_at,english_subtitles=:english_subtitles,check_type=:check_type,full_reason=coalesce(:full_reason,full_reason),"
@@ -239,6 +243,78 @@ class Store:
             r = self.db.execute("SELECT size_bytes,mtime,subs_signature FROM files WHERE path=? AND "
                                 "status NOT IN ('pending','checking')", (path,)).fetchone()
             return r is not None and tuple(r) == tuple(found[1:])
+
+    def add_arrivals(self, found, t):
+        """found: [(path, app, gone)]. A second message about the same path starts its wait again."""
+        with self.lock, self.db:
+            self.db.executemany("INSERT OR REPLACE INTO arrivals (path,app,gone,seen_at,next_at) VALUES (?,?,?,?,?)",
+                                [(p, app, gone, t, t) for p, app, gone in found])
+
+    def arrivals_due(self, t):
+        with self.lock:
+            return self.db.execute("SELECT * FROM arrivals WHERE next_at<=? ORDER BY gone DESC, next_at LIMIT 200", (t,)).fetchall()
+
+    def update_arrival(self, path, **kw):
+        with self.lock, self.db:
+            self.db.execute(f"UPDATE arrivals SET {','.join(k + '=:' + k for k in kw)} WHERE path=:path", {**kw, "path": path})
+
+    def rename_arrival(self, old, new):
+        with self.lock, self.db:
+            self.db.execute("UPDATE OR REPLACE arrivals SET path=? WHERE path=?", (new, old))
+
+    def drop_arrival(self, path):
+        with self.lock, self.db:
+            self.db.execute("DELETE FROM arrivals WHERE path=?", (path,))
+
+    def forget(self, path):
+        """Remove the rows of this file, or of everything in this folder, that are no longer on the disk. Returns how many
+        rows are left. The log keeps what was found before."""
+        with self.lock, self.db:
+            rows = self.db.execute("SELECT id, path FROM files WHERE path=? OR path>=? AND path<?",
+                                   (path, path + "/", path + "0")).fetchall()              # "0" follows "/"
+            gone = [r["id"] for r in rows if not os.path.exists(r["path"])]
+            self.db.executemany("DELETE FROM files WHERE id=?", [(i,) for i in gone])
+            return len(rows) - len(gone)
+
+    def standing(self, path, found):
+        """How the results stand for a video that came in: 'busy', 'changed' (to be checked) or 'current'."""
+        with self.lock:
+            r = self.db.execute("SELECT * FROM files WHERE path=?", (path,)).fetchone()
+            if r is None:
+                return "changed"
+            if r["status"] == "checking" or self.working_on(path):
+                return "busy"
+            same = (r["size_bytes"], r["mtime"], r["subs_signature"]) == tuple(found[1:])
+            return "current" if same and (r["status"] != "pending" or r["requested_at"]) else "changed"
+
+    def working_on(self, path):
+        return self.db.execute("SELECT 1 FROM replacements WHERE path=? AND state!='done'", (path,)).fetchone()
+
+    def move(self, old, new, found):
+        """A video was renamed. Its result, its subtitles' and its log go along. found: as for add(), for the new name.
+        Subtitles that were not renamed with it make the signature differ, so that it is checked again."""
+        def renamed(p):
+            for a, b in ((old, new), (os.path.splitext(old)[0] + ".", os.path.splitext(new)[0] + "."),
+                         (os.path.dirname(old) + "/", os.path.dirname(new) + "/")):
+                if p and p.startswith(a):
+                    return b + p[len(a):]
+            return p
+
+        with self.lock, self.db:
+            r = self.db.execute("SELECT * FROM files WHERE path=?", (old,)).fetchone()
+            if (r is None or r["status"] == "checking" or self.working_on(old) or tuple(found[1:3]) != (r["size_bytes"], r["mtime"])
+                    or self.db.execute("SELECT 1 FROM files WHERE path=?", (new,)).fetchone()):
+                return False
+            signature = "|".join(map(renamed, r["subs_signature"].split("|")))
+            self.db.execute(f"UPDATE files SET path=?,subs_signature=?,{','.join(c + '=?' for c in NAME)} WHERE id=?",
+                            (new, signature, *(found[0][c] for c in NAME), r["id"]))
+            for s in self.db.execute("SELECT id, sub_path FROM subtitles WHERE file_id=?", (r["id"],)).fetchall():
+                self.db.execute("UPDATE subtitles SET sub_path=? WHERE id=?", (renamed(s["sub_path"]), s["id"]))
+            for s in self.db.execute("SELECT id, sub_path, now_path, stamp FROM replacements WHERE path=?", (old,)).fetchall():
+                self.db.execute("UPDATE replacements SET path=?,sub_path=?,now_path=?,stamp=? WHERE id=?",
+                                (new, renamed(s["sub_path"]), renamed(s["now_path"]), renamed(s["stamp"]), s["id"]))
+            self.db.execute("UPDATE checks SET path=? WHERE path=?", (new, old))
+            return True
 
     def add_replacement(self, path, sub_path, action="search", auto=False):
         """Work on a subtitle. Ignored if some is under way for this video, or the subtitle is not in the results."""

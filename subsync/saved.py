@@ -67,6 +67,13 @@ def forget(path):
         pass
 
 
+def move(old, new):
+    try:
+        os.replace(_file(old), _file(new))
+    except OSError:
+        pass
+
+
 def _trim():
     files = [(e.stat().st_mtime, e.stat().st_size, e.path) for e in os.scandir(FOLDER)]
     total = sum(size for _, size, _ in files)

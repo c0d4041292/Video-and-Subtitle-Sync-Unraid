@@ -16,6 +16,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import timedelta
 
 from . import bazarr, config
+from .arrivals import Arrivals
 from .check import check, externals, signature
 from .names import describe
 from .replace import Replacer
@@ -201,7 +202,8 @@ def scan(store):
             return True
         if p.startswith(unsure) or r["requested_at"]:
             return False
-        return p not in seen or (p not in found and r["checked_at"] is None)
+        # One that Radarr or Sonarr reported while the folders were being listed is there all the same.
+        return p not in seen and not os.path.isfile(p) or p not in found and r["checked_at"] is None
     store.drop(gone)
     log.info("%d videos found, %d to check, %d at a time", len(found), store.pending(), at_once())
     store.scan(state="checking", message=msg)
@@ -292,6 +294,7 @@ def main():
                 log.exception("Could not take in check requests")
     threading.Thread(target=watch, daemon=True).start()
     threading.Thread(target=Replacer(store, stop, root_of, lambda p: accept(store, p), look).run, daemon=True).start()
+    threading.Thread(target=Arrivals(store, stop, root_of, look, lambda p: accept(store, p), is_video).run, daemon=True).start()
 
     def loop():
         while not stop.is_set():

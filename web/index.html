@@ -102,6 +102,8 @@ header { margin-bottom: 24px; }
 #auto-small { font-size: 12.5px; line-height: 1.45; }
 #at-once, #settings #auto-searches { padding: 6px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; height: auto; }
 #at-once { width: auto; }
+#arr-address { padding: 6px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; user-select: all; overflow-wrap: anywhere; }
+#arr-state { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 #settings > p { margin-top: 18px; }
 
 .now { margin-top: 26px; }
@@ -287,6 +289,14 @@ tr.episode > td:first-child { padding-left: 30px; }
       <p class="quiet">Bazarr looks for another subtitle for this many videos a day, out of those that need attention. If the result is still not in sync, the app syncs it. 0 turns this off, and the buttons keep working.</p>
       <p class="quiet" id="auto-small">OpenSubtitles.com allows 20 downloads a day with a free account and 1,000 with VIP. Up to 3 subtitles are tried for each video, so one video can use 3 downloads. That makes about 6 videos a day with a free account, or about 300 with VIP. Bazarr's own downloads count toward the same limit.</p>
       <p class="quiet" id="auto-off">Bazarr isn't connected yet. Run the install command again with --bazarr and Bazarr's port to use this.</p>
+    </fieldset>
+    <fieldset id="arr-set">
+      <legend>Radarr and Sonarr</legend>
+      <p class="quiet">They can tell this app when a movie or episode comes in, is upgraded, renamed or deleted. A new video is checked ahead of the normal scan, once it and its subtitles have stayed the same for 10 minutes. It is checked again if Tdarr or Bazarr changes something in the two weeks after that.</p>
+      <p class="quiet">In each app, open Settings, then Connect, and add a Webhook with method POST and this address. Turn on every trigger about files being imported, upgraded, renamed or deleted, then press Test.</p>
+      <p><code id="arr-address"></code></p>
+      <p class="quiet" id="arr-local" hidden>Use your server's own address in place of the name above. Radarr and Sonarr may not know this one.</p>
+      <ul id="arr-state"></ul>
     </fieldset>
     <p id="settings-note" role="status"></p>
   </section>
@@ -944,6 +954,7 @@ function renderView() {
   if (document.activeElement !== $("auto-searches")) $("auto-searches").value = String(data.settings.auto_searches);
   $("auto-searches").disabled = !data.can_replace;
   $("auto-off").hidden = data.can_replace;
+  renderArr();
 }
 
 function fileDetail(f) {
@@ -992,6 +1003,21 @@ function renderHead() {
     } }, c.label));
     return th;
   }));
+}
+
+const ARR_EVENT = { test: "a test", download: "a new or upgraded video", rename: "a rename", moviefiledelete: "a deleted file",
+  episodefiledelete: "a deleted file", moviedelete: "a deleted movie", seriesdelete: "a deleted show" };
+function renderArr() {
+  $("arr-address").textContent = `${location.origin}/api/webhook`;
+  $("arr-local").hidden = /^[\d.]+$/.test(location.hostname) && !location.hostname.startsWith("127.");
+  const lines = [["radarr", "Radarr"], ["sonarr", "Sonarr"]].map(([key, name]) => {
+    const c = (data.connections || {})[key], what = c && ARR_EVENT[String(c.event).toLowerCase()];
+    return el("li", {}, el("strong", {}, name), !c ? ": nothing received yet."
+      : `: last message ${ago(c.at)}${what ? `, about ${what}` : ""}.${c.problem ? ` ${c.problem}` : ""}`);
+  });
+  const { waiting = 0, names = [] } = data.arrivals || {};
+  if (waiting) lines.push(el("li", { className: "quiet" }, `Waiting until nothing changes any more: ${names.join(", ")}${waiting > names.length ? ` and ${count(waiting - names.length)} more` : ""}.`));
+  $("arr-state").replaceChildren(...lines);
 }
 
 function openTab(key) {

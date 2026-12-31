@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
+import arr
 import media
 import sample
 
@@ -106,6 +107,7 @@ def read_results(db):
         "requested": db.execute(
             f"SELECT COUNT(*) FROM files WHERE {col['requested_at']} IS NOT NULL").fetchone()[0],
         **read_replacements(db),
+        "arrivals": read_arrivals(db),
     }
 
 
@@ -159,6 +161,15 @@ def read_folder(db, folder):
 
 def has_table(db, name):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (name,)).fetchone()
+
+
+def read_arrivals(db):
+    """New videos from Radarr and Sonarr that are not being checked yet, because they may still change."""
+    if not has_table(db, "arrivals"):
+        return {"waiting": 0, "names": []}
+    names = [os.path.splitext(os.path.basename(r["path"]))[0] for r in db.execute(
+        "SELECT a.path FROM arrivals a WHERE NOT a.gone AND NOT a.settled AND a.signature IS NOT NULL ORDER BY a.seen_at, a.path")]
+    return {"waiting": len(names), "names": names[:5]}
 
 
 def read_replacements(db):
@@ -309,6 +320,7 @@ def results_payload(read, use_sample):
                             "message": f"The results file could not be opened ({e})."}
     if read is read_results:
         payload["settings"] = media.settings()
+        payload["connections"] = {} if use_sample else media.connections()
         payload["can_replace"] = not use_sample and media.can_replace()
     return payload
 
@@ -395,18 +407,21 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, "text/plain", b"Not found")
 
     def do_POST(self):
-        if self.path not in ACTIONS:
+        if self.path not in ACTIONS and self.path != arr.PATH:
             return self.reply(404, "text/plain", b"Not found")
         # Another website open in the same browser cannot send this type without permission,
         # which this server never gives, so it cannot start anything here.
         if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
             return self.reply_json(415, {"error": "Send JSON."})
-        act, needed = ACTIONS[self.path]
+        act, needed = ACTIONS.get(self.path, (None, ()))
         try:
             length = int(self.headers.get("Content-Length", ""))
-            if not 0 < length <= 8192:
+            if not 0 < length <= (8192 if act else arr.MAX_BYTES):
                 raise ValueError
             body = json.loads(self.rfile.read(length))
+            if not act:                           # Radarr or Sonarr
+                message = arr.read_message(body)
+                return self.reply_or_error(lambda: {"problem": message and media.arrived(*message)})
             body = {k: body[k] for k in needed}
         except (ValueError, KeyError, TypeError):
             self.close_connection = True
