@@ -124,29 +124,46 @@ def waiting():
     return [d["path"] for d in left("requests")]
 
 
-THEMES = ("system", "light", "dark")
+# What can be chosen on the page: name -> (default, whether a value is allowed).
+MAX_AT_ONCE = 4
 
 
-def settings():
-    """What the person chose on the page. Anything missing or unreadable falls back to the default."""
+def whole(text, otherwise):
+    try:
+        return max(1, int(text))
+    except (TypeError, ValueError):
+        return otherwise
+
+
+SETTINGS = {
+    "default_check": (CHECK_TYPES[0], lambda v: v in CHECK_TYPES),
+    "compact": (False, lambda v: isinstance(v, bool)),
+    "theme": ("system", lambda v: v in ("system", "light", "dark")),
+    "videos_at_once": (min(whole(os.environ.get("WORKERS"), 1), MAX_AT_ONCE), lambda v: type(v) is int and 1 <= v <= MAX_AT_ONCE),
+}
+_settings_lock = threading.Lock()
+
+
+def saved_settings():
     try:
         with open(os.path.join(CONFIG_DIR, "settings.json"), encoding="utf-8") as f:
             chosen = json.load(f)
-        kind, compact, theme = (chosen.get(k) for k in ("default_check", "compact", "theme"))
-    except (OSError, ValueError, AttributeError):
-        kind = compact = theme = None
-    return {"default_check": kind if kind in CHECK_TYPES else CHECK_TYPES[0], "compact": compact is True,
-            "theme": theme if theme in THEMES else THEMES[0]}
+    except (OSError, ValueError):
+        chosen = None
+    return {k: v for k, v in chosen.items() if k in SETTINGS and SETTINGS[k][1](v)} if isinstance(chosen, dict) else {}
 
 
-def change_settings(default_check, compact, theme):
-    if default_check not in CHECK_TYPES:
-        raise BrowseError(400, "That is not a kind of check.")
-    if not isinstance(compact, bool):
-        raise BrowseError(400, "Compact lists can only be on or off.")
-    if theme not in THEMES:
-        raise BrowseError(400, "Colors can only be system, light or dark.")
-    save(os.path.join(CONFIG_DIR, "settings.json"), {"default_check": default_check, "compact": compact, "theme": theme})
+def settings():
+    """What the person chose on the page. Anything missing or unusable falls back to the default."""
+    return {k: default for k, (default, _) in SETTINGS.items()} | saved_settings()
+
+
+def change_setting(name, value):
+    """Only what was chosen here is saved, so that the rest can still come from the install command."""
+    if not isinstance(name, str) or name not in SETTINGS or not SETTINGS[name][1](value):
+        raise BrowseError(400, "That is not something that can be chosen here.")
+    with _settings_lock:
+        save(os.path.join(CONFIG_DIR, "settings.json"), saved_settings() | {name: value})
 
 
 def request_check(path, check_type):

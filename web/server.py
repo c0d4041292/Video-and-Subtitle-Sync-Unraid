@@ -188,13 +188,46 @@ def read_replacements(db):
         offers[p] = offer, unfixable, current
     out["offers"] = {p: offer for p, (offer, _, current) in offers.items() if offer and current}
     out["replacements"] = [dict(r) for r in db.execute(
-        f"SELECT r.path, r.sub_path, r.state, r.result, r.message, r.finished_at, {action} AS action, {auto} AS auto, "
+        f"SELECT r.id, r.path, r.sub_path, r.state, r.result, r.message, r.finished_at, {action} AS action, {auto} AS auto, "
         f"f.title, {series} AS series FROM replacements r LEFT JOIN files f ON f.path = r.path WHERE r.state != 'done' "
         "OR r.finished_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day') ORDER BY r.id DESC")]
     if has_table(db, "auto_search"):
         r = db.execute("SELECT waiting, next_at FROM auto_search").fetchone()
         out["auto_search"] = dict(r) if r else None
     return out
+
+
+HISTORY_PAGE = 100
+
+
+def read_history(db, kind, find, offset):
+    """Finished checks and work on subtitles, newest first, one page at a time."""
+    start_reading(db)
+    if not has_table(db, "history"):               # made by the checker when it starts
+        return {"history": [], "more": False}
+    copy = "h.copy" if any(r["name"] == "copy" for r in db.execute("PRAGMA table_info(history)")) else "NULL"
+    where, values = [], []
+    if kind in ("checks", "fixes"):
+        where.append("h.action = 'check'" if kind == "checks" else "h.action != 'check'")
+    if find:
+        where.append("COALESCE(f.title, h.path) LIKE ? ESCAPE '!'")
+        values.append("%" + "".join("!" + c if c in "!%_" else c for c in find) + "%")
+    rows = db.execute(
+        "SELECT h.id, h.at, h.action, h.path, h.sub_path, h.result, h.reason, h.message, h.check_type, h.auto, "
+        f"{copy} AS copy, f.title FROM history h LEFT JOIN files f ON f.path = h.path "
+        + ("WHERE " + " AND ".join(where) if where else "") + " ORDER BY h.at DESC, h.id DESC LIMIT ? OFFSET ?",
+        (*values, HISTORY_PAGE + 1, offset)).fetchall()
+    return {"history": [dict(r) for r in rows[:HISTORY_PAGE]], "more": len(rows) > HISTORY_PAGE}
+
+
+def history_payload(query):
+    kind, find, offset = query.get("kind", ""), query.get("find", "")[:200], query.get("offset", "0")
+    offset = min(int(offset), 1000000) if offset.isascii() and offset.isdigit() else 0
+    try:
+        with _read_lock:
+            return load_live(lambda db: read_history(db, kind, find, offset))
+    except (ResultsError, sqlite3.Error, OSError):
+        raise media.BrowseError(503, "The history could not be read just now. Try again in a moment.")
 
 
 def read_subtitle(db, path, sub_path):
@@ -315,7 +348,7 @@ def ask_for_check(body):
 
 
 def ask_for_settings(body):
-    media.change_settings(body["default_check"], body["compact"], body["theme"])
+    media.change_setting(body["name"], body["value"])
     return {"settings": media.settings()}
 
 
@@ -333,7 +366,7 @@ def ask_for_replacement(body):
 
 
 ACTIONS = {"/api/check": (ask_for_check, ("path", "type")), "/api/replace": (ask_for_replacement, ("path", "sub_path", "action")),
-           "/api/settings": (ask_for_settings, ("default_check", "compact", "theme"))}
+           "/api/settings": (ask_for_settings, ("name", "value"))}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -351,6 +384,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply_json(200, results_payload(READ_LIST[query["status"]], use_sample))
         elif url.path == "/api/browse":
             self.reply_or_error(lambda: browse_payload(query.get("path", ""), query.get("results") == "1"))
+        elif url.path == "/api/history":
+            self.reply_or_error(lambda: history_payload(query))
         elif url.path == "/healthz":
             self.reply(200, "text/plain", b"ok")
         else:

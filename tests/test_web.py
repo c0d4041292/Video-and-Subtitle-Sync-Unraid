@@ -211,25 +211,46 @@ def test_progress(site):
 
 def test_settings(site):
     chosen = site.root / "config" / "settings.json"
-    start, picked = ({"default_check": "full", "compact": False, "theme": "system"},
-                     {"default_check": "quick", "compact": True, "theme": "dark"})
+    start = {"default_check": "full", "compact": False, "theme": "system", "videos_at_once": 1}
     assert site("/api/status")[1]["settings"] == start
-    assert site("/api/settings", picked) == (200, {"settings": picked})
-    assert json.loads(chosen.read_text()) == picked and not list(chosen.parent.glob("*.tmp"))
-    assert site("/api/settings", start, kind="text/plain")[0] == 415
-    for bad in ("other", None, ["quick"], {}):
-        assert site("/api/settings", {**picked, "default_check": bad})[0] == 400
-    for bad in ("yes", None, 1, []):
-        assert site("/api/settings", {**picked, "compact": bad})[0] == 400
-    for bad in ("pink", None, '"><script>', ["dark"]):
-        assert site("/api/settings", {**picked, "theme": bad})[0] == 400
-    assert '<html lang="en" data-theme="dark">' in server.page().decode()
+    picked = {}
+    for name, value in (("default_check", "quick"), ("compact", True), ("theme", "dark"), ("videos_at_once", 3)):
+        picked[name] = value
+        assert site("/api/settings", {"name": name, "value": value}) == (200, {"settings": {**start, **picked}})
+        assert json.loads(chosen.read_text()) == picked and not list(chosen.parent.glob("*.tmp"))
+    assert site("/api/settings", {"name": "compact", "value": False}, kind="text/plain")[0] == 415
+    for name, bad in (("default_check", ("other", None, ["quick"], {})), ("compact", ("yes", None, 1, [])),
+                      ("theme", ("pink", None, '"><script>', ["dark"])), ("videos_at_once", (0, 5, -1, "2", 2.0, True, None)),
+                      ("other", (1,)), (None, (1,)), (["theme"], ("dark",))):
+        for value in bad:
+            assert site("/api/settings", {"name": name, "value": value})[0] == 400, (name, value)
     assert site("/api/status")[1]["settings"] == picked
-    chosen.write_text('{"default_check": "quick"}')             # saved before there were compact lists
-    assert site("/api/status")[1]["settings"] == {**start, "default_check": "quick"}
-    for broken in ("", "[]", '{"default_check": "x"}', '{"default_check": []}'):
+    assert '<html lang="en" data-theme="dark">' in server.page().decode()
+    for broken in ("", "[]", '{"default_check": "x"}', '{"default_check": [], "videos_at_once": 99, "more": 1}'):
         chosen.write_text(broken)
         assert site("/api/status")[1]["settings"] == start
+
+
+def test_history(site):
+    import sqlite3
+    assert site("/api/history")[0] == 503                          # no results yet
+    db = sqlite3.connect(server.DB_PATH)
+    sample.build().backup(db)
+    assert site("/api/history") == (200, {"history": [], "more": False})
+    db.execute("CREATE TABLE history (id TEXT, at, started_at, action, path, sub_path, result, reason, message, check_type, auto, copy)")
+    add = "INSERT INTO history (id,at,action,path,sub_path,result,auto) VALUES (?,?,?,?,?,?,0)"
+    for n in range(150):
+        db.execute(add, (f"c{n}", f"2026-01-01T00:{n // 60:02}:{n % 60:02}Z", "check", f"/m/Film {n} 100%.mkv", None, "in_sync"))
+    db.execute(add, ("r1", "2026-01-02T00:00:00Z", "sync", "/m/gone.mkv", "/m/gone.srt", "synced"))
+    db.execute(add, ("r2", "2025-01-01T00:00:00Z", "delete", "/m/gone.mkv", "/m/gone.srt", "deleted"))
+    db.commit()
+    first, second = (site(f"/api/history?offset={n}")[1] for n in (0, 100))
+    assert first["more"] and not second["more"] and [len(x["history"]) for x in (first, second)] == [100, 52]
+    assert [first["history"][0]["action"], first["history"][1]["id"], second["history"][-1]["action"]] == ["sync", "c149", "delete"]
+    assert len(site("/api/history?kind=fixes")[1]["history"]) == 2 and len(site("/api/history?kind=checks&offset=100")[1]["history"]) == 50
+    assert len(site("/api/history?find=film%207%20")[1]["history"]) == 1 and len(site("/api/history?find=gone")[1]["history"]) == 2
+    assert site("/api/history?find=1_0")[1]["history"] == [] and len(site("/api/history?find=0%25")[1]["history"]) == 100
+    assert site("/api/history?offset=x&find=%27;")[0] == 200
 
 
 def test_both_kinds_of_check_can_be_asked_for(site):
