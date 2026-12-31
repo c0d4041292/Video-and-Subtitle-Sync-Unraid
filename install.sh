@@ -1,0 +1,111 @@
+#!/bin/bash
+# Installs or updates subsync, the subtitle sync checker and its status page. See README.md.
+# Everything is inside main, so a half-finished download runs nothing.
+
+main() {
+  set -euo pipefail
+  local image="${SUBSYNC_IMAGE:-ghcr.io/c0d4041292/video-and-subtitle-sync-unraid:latest}" name=subsync
+  local data=/mnt/user/appdata/subsync port=8585 workers=1 threshold=0.6 hours=24
+  local movies="" tv=() trial="" all="" also=() saved arg
+
+  # --data must be known first, because the settings of the last install are kept there.
+  local prev=""
+  for arg in "$@"; do [ "$prev" = --data ] && data="$arg"; prev="$arg"; done
+  saved="$data/install-settings"
+
+  # With no folders given, reuse the last install's settings and let any new options win.
+  case " $* " in
+    *" --movies "*|*" --tv "*) ;;
+    *) if [ -f "$saved" ]; then
+         local old=(); mapfile -t old < "$saved"
+         set -- "${old[@]}" "$@"
+       fi ;;
+  esac
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --all) all=1; shift; continue ;;
+      --trial) trial=1; shift; continue ;;
+      --movies|--tv|--data|--port|--workers|--threshold|--hours|--also)
+        [ $# -ge 2 ] || die "$1 needs a value." ;;
+      *) die "Unknown option: $1" ;;
+    esac
+    case "$1" in
+      --movies) movies="${2%/}" ;;
+      --tv) tv+=("${2%/}") ;;
+      --data) data="${2%/}" ;;
+      --port) port="$2" ;;
+      --workers) workers="$2" ;;
+      --threshold) threshold="$2" ;;
+      --hours) hours="$2" ;;
+      --also) trial=1; also+=("$2") ;;
+    esac
+    shift 2
+  done
+
+  [ -n "$movies" ] || [ ${#tv[@]} -gt 0 ] || die "Say where your media is, with --movies FOLDER and/or --tv FOLDER."
+  [ -z "$trial" ] || [ -z "$all" ] || die "Use either --trial or --all, not both."
+  [[ "$data" = /* ]] || die "--data must be a full path."
+  command -v docker >/dev/null || die "Docker was not found. Run this in the Unraid terminal with Docker turned on."
+
+  local mounts=() paths=() folders=() keep=(--data "$data" --port "$port" --workers "$workers" --threshold "$threshold" --hours "$hours")
+  if [ -n "$movies" ]; then
+    check_folder "$movies"
+    mounts+=(-v "$movies:/movies:ro"); paths+=(/movies); folders+=("$movies"); keep+=(--movies "$movies")
+  fi
+  local t base
+  for t in "${tv[@]}"; do
+    check_folder "$t"
+    base="$(basename "$t")"
+    case ":$(IFS=:; echo "${paths[*]}"):" in *":/tv/$base:"*) die "Two TV folders are both named $base." ;; esac
+    mounts+=(-v "$t:/tv/$base:ro"); paths+=("/tv/$base"); folders+=("$t"); keep+=(--tv "$t")
+  done
+
+  echo "Downloading $image"
+  docker pull "$image" || die "The download failed. Nothing was changed."
+
+  if [ ! -d "$data" ]; then mkdir -p "$data"; fi
+  chown 99:100 "$data"                          # Unraid's usual owner, which the container runs as
+  if [ -n "$all" ]; then rm -f "$data/only.txt"; fi
+  if [ -n "$trial" ]; then
+    # Done before the start, so that a full scan does not begin first.
+    docker run --rm --user 99:100 --network none -e MEDIA_PATHS="$(IFS=:; echo "${paths[*]}")" \
+      "${mounts[@]}" -v "$data:/config" "$image" python -m subsync trial "${also[@]}" >/dev/null \
+      || die "The trial list could not be made. Nothing was started."
+  fi
+
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  docker run -d --name "$name" --restart unless-stopped \
+    --user 99:100 --cap-drop ALL --security-opt no-new-privileges \
+    --memory 4g --cpu-shares 128 \
+    -e MEDIA_PATHS="$(IFS=:; echo "${paths[*]}")" -e WORKERS="$workers" \
+    -e THRESHOLD_SECONDS="$threshold" -e SCAN_INTERVAL_HOURS="$hours" \
+    -p "$port:8585" "${mounts[@]}" -v "$data:/config" \
+    --label net.unraid.docker.webui="http://[IP]:[PORT:8585]" \
+    "$image" >/dev/null || die "The container could not start. See the message above."
+  printf '%s\n' "${keep[@]}" > "$saved"
+
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    sleep 2
+    if docker exec "$name" python -c 'import urllib.request as u; u.urlopen("http://127.0.0.1:8585/healthz")' 2>/dev/null; then
+      if [ -f "$data/only.txt" ]; then
+        echo "Checking only what is listed in $data/only.txt. Use --all to check everything."
+      fi
+      echo "Running. Open http://$(hostname -I 2>/dev/null | awk '{print $1}'):$port"
+      return 0
+    fi
+  done
+  docker logs --tail 30 "$name"
+  die "It did not start properly. The log is above."
+}
+
+die() { echo "$*" >&2; exit 1; }
+
+check_folder() {
+  [[ "$1" = /* ]] || die "Use the full path of the folder: $1"
+  [[ "$1" != *:* ]] || die "Folder names with a colon do not work: $1"
+  [ -d "$1" ] || die "This folder was not found: $1"
+}
+
+main "$@"

@@ -1,0 +1,223 @@
+"""Known-answer tests. Needs ffmpeg and espeak-ng. Run: python -m pytest tests"""
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import wave
+
+import numpy as np
+import pytest
+
+sys.path[:0] = [os.path.dirname(__file__), os.path.dirname(os.path.dirname(__file__))]
+from make_samples import movie, srt, subtitles
+from subsync import config, media
+from subsync import __main__ as app
+from subsync.check import check, externals
+from subsync.names import describe
+from subsync.store import SCHEMA, Store
+
+F = 24000 / 1001
+
+
+@pytest.fixture(scope="session")
+def lib(tmp_path_factory):
+    d = tmp_path_factory.mktemp("m")
+    x, lines = movie(7, 45)
+    wav = d / "a.wav"
+    with wave.open(str(wav), "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
+        w.writeframes((x * 32767).astype(np.int16).tobytes())
+    return d, wav, lines
+
+
+def ff(*a):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *map(str, a)], check=True)
+
+
+def write(p, text):
+    p.write_text(text)
+    return p
+
+
+def test_many_subtitles_one_movie(lib):
+    d, wav, lines = lib
+    good = write(d / "g.srt", srt(subtitles(lines, 1)))
+    late = write(d / "l.srt", srt(subtitles(lines, 2, offset=3)))
+    forced = write(d / "f.srt", srt(subtitles(lines, 3)[:5]))
+    out = d / "Movie One (2001).mkv"
+    ff("-f", "lavfi", "-i", "color=s=64x36:r=2:d=2700", "-i", wav, "-i", good, "-i", late, "-i", forced,
+       "-map", 0, "-map", 1, "-map", 2, "-map", 3, "-map", 4, "-c:v", "libx264", "-preset", "ultrafast",
+       "-ac", 6, "-c:a", "ac3", "-c:s:0", "srt", "-c:s:1", "ass", "-c:s:2", "srt", "-disposition:s:2", "forced",
+       "-metadata:s:s:0", "language=eng", out)
+    write(d / "Movie One (2001).en.srt", srt(subtitles(lines, 4, speed=F / 25)))
+    write(d / "Movie One (2001).de.forced.srt", srt(subtitles(lines, 4, cuts=[(1300, -6)])))
+    before = out.stat()
+    cols, rows = check(str(out), externals(str(out), True))
+    assert (before.st_size, before.st_mtime_ns) == (out.stat().st_size, out.stat().st_mtime_ns)
+    got = {(r["source"], r["stream_index"] or r["language"]): r for r in rows}
+    a, b, c = (got["embedded", i] for i in (2, 3, 4))
+    assert a["status"] == "in_sync" and a["language"] == "eng" and abs(a["offset_s"]) < 0.25
+    assert b["reason"] == "offset" and abs(b["offset_s"] - 3) < 0.25
+    assert c["reason"] == "too_few_lines" and c["forced"] == 1
+    pal, cut = got["external", "en"], got["external", "de"]
+    assert pal["reason"] == "drift" and abs(pal["drift_s"] + 2700 * (1 - F / 25)) < 2
+    assert cut["reason"] == "jump" and abs(cut["max_offset_s"] + 6) < 0.3 and cut["forced"] == 1
+    assert cols["status"] == "needs_attention"
+
+
+def test_delayed_audio_track(lib):
+    """An audio track that starts 5 s into the file is what the viewer hears, so it must count."""
+    d, wav, lines = lib
+    s = write(d / "x.srt", srt(subtitles(lines, 1)))
+    ff("-f", "lavfi", "-i", "color=s=64x36:r=2:d=2700", "-itsoffset", 5, "-i", wav, "-i", s, "-map", 0, "-map", 1,
+       "-map", 2, "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "mov_text", d / "Delay.mp4")
+    _, rows = check(str(d / "Delay.mp4"), [])
+    assert abs(rows[0]["offset_s"] + 5) < 0.3
+
+
+def pgs(cues):
+    """A minimal .sup file: a small picture shown and cleared for each line."""
+    def seg(t, kind, body):
+        return b"PG" + int(t * 90000).to_bytes(4, "big") + bytes(4) + bytes([kind]) + len(body).to_bytes(2, "big") + body
+    size, out = (64).to_bytes(2, "big") + (36).to_bytes(2, "big"), b""
+    rle = (b"\x01" * 8 + b"\x00\x00") * 8
+    win = b"\x01\x00" + bytes(4) + b"\x00\x08\x00\x08"
+    for n, (a, b) in enumerate(cues):
+        c = (2 * n % 65536).to_bytes(2, "big")
+        out += seg(a, 0x16, size + b"\x10" + c + b"\x80\x00\x00\x01" + b"\x00\x00\x00\x00" + bytes(4))
+        out += seg(a, 0x17, win) + seg(a, 0x14, b"\x00\x00\x01\xeb\x80\x80\xff")
+        out += seg(a, 0x15, b"\x00\x00\x00\xc0" + (len(rle) + 4).to_bytes(3, "big") + b"\x00\x08\x00\x08" + rle)
+        out += seg(a, 0x80, b"")
+        out += seg(b, 0x16, size + b"\x10" + c + b"\x00\x00\x00\x00") + seg(b, 0x17, win) + seg(b, 0x80, b"")
+    return out
+
+
+def test_picture_subtitles(lib):
+    d, wav, lines = lib
+    (d / "p.sup").write_bytes(pgs(media.clean(subtitles(lines, 1, offset=-2))))
+    ff("-copyts", "-i", wav, "-i", d / "p.sup", "-map", 0, "-map", 1, "-c:a", "flac", "-c:s", "copy", d / "Pic.mkv")
+    _, rows = check(str(d / "Pic.mkv"), [str(d / "p.sup")])
+    assert rows[0]["codec"] == "hdmv_pgs_subtitle"
+    assert [abs(r["offset_s"] + 2) < 0.25 for r in rows] == [True, True]
+
+
+def test_wrong_subtitles_are_not_called_in_sync(lib):
+    d, wav, lines = lib
+    _, other = movie(8, 45)
+    s = write(d / "w.srt", srt(subtitles(other, 1)))
+    ff("-i", wav, "-c:a", "flac", d / "Wrong.mkv")
+    _, rows = check(str(d / "Wrong.mkv"), [str(s)])
+    assert rows[0]["reason"] == "unclear"
+
+
+def test_episode_subtitles_are_not_mixed_up(tmp_path):
+    for p in ("S01E01.mkv", "S01E02.mkv", "S01E01.en.srt", "S01E02.en.hi.srt", "S01E010.en.srt", "Subs/S01E01/2_English.srt",
+              "Subs/S01E02/2_English.srt", "Subs/S01E02.de.srt", "Other/S01E01.fr.srt"):
+        (tmp_path / p).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / p).write_text("")
+
+    def got(ep):
+        return sorted(os.path.relpath(x, tmp_path) for x in externals(str(tmp_path / ep), False))
+    assert got("S01E01.mkv") == ["S01E01.en.srt", "Subs/S01E01/2_English.srt"]
+    assert got("S01E02.mkv") == ["S01E02.en.hi.srt", "Subs/S01E02.de.srt", "Subs/S01E02/2_English.srt"]
+
+
+def test_show_called_extras_is_kept(tmp_path, monkeypatch):
+    for p in ("Extras/Season 01/e1.mkv", "Show/Extras/bonus.mkv", "Show/Specials/s0.mkv"):
+        (tmp_path / p).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / p).write_text("")
+        os.utime(tmp_path / p, (1e9, 1e9))
+    monkeypatch.setattr(config, "MEDIA_PATHS", [str(tmp_path)])
+    monkeypatch.setattr(config, "CONFIG_DIR", str(tmp_path / "none"))
+    assert sorted(os.path.basename(x) for x in app.list_movies()[0]) == ["e1.mkv", "s0.mkv"]
+
+
+@pytest.mark.parametrize("root, path, want", [
+    ("/movies", "Film (2009)/Film (2009) S01E01.mkv", ("movie", None, None, None, None, "Film (2009) S01E01")),
+    ("/tv/TVShows", "Show (2010)/Season 01/Show (2010) - S01E02 - Pilot.mkv", ("episode", "Show (2010)", 1, 2, None, "Show (2010) S01E02")),
+    ("/tv/TVShows", "Show/Season 1/Show - S01E01-E02 - A 720p.mkv", ("episode", "Show", 1, 1, 2, "Show S01E01-E02")),
+    ("/tv/TVShows", "Show/s/show.s01e01e02.720p.mkv", ("episode", "Show", 1, 1, 2, "Show S01E01-E02")),
+    ("/tv/TVShows", "Show/s/Show S01E03-1080p.mkv", ("episode", "Show", 1, 3, None, "Show S01E03")),
+    ("/tv/TVShows", "Show/Specials/Show - S00E05.mkv", ("episode", "Show", 0, 5, None, "Show S00E05")),
+    ("/tv/TVShows", "Show/Show 3x07.mkv", ("episode", "Show", 3, 7, None, "Show S03E07")),
+    ("/tv/Anime", "Hero 100/[Grp] Hero 100 - 137 [1080p].mkv", ("episode", "Hero 100", None, 137, None, "Hero 100 - 137")),
+    ("/tv/Anime", "Hero 100/Hero 100 - 07v2.mkv", ("episode", "Hero 100", None, 7, None, "Hero 100 - 7")),
+    ("/tv/Anime", "Hero 100/OVA.mkv", ("episode", "Hero 100", None, None, None, "Hero 100: OVA")),
+])
+def test_names(root, path, want):
+    d = describe(f"{root}/{path}", root)
+    assert tuple(d[k] for k in ("kind", "series", "season", "episode", "episode_end", "title")) == want
+    assert d["library"] == {"/movies": "Movies"}.get(root, root.split("/")[-1])
+
+
+def test_old_results_file_is_upgraded(tmp_path):
+    db = sqlite3.connect(tmp_path / "results.db")
+    db.executescript(SCHEMA)
+    db.execute("INSERT INTO files (path,title,size_bytes,mtime,subs_signature,status) VALUES ('/movies/a.mkv','a',1,1,'','in_sync')")
+    db.commit(), db.close()
+    st = Store(str(tmp_path))
+    st.sync_list({"/movies/a.mkv": (describe("/movies/a.mkv", "/movies"), 1, 1, "")}, lambda p: False)
+    r = st.db.execute("SELECT * FROM files").fetchone()
+    assert (r["status"], r["kind"], r["library"]) == ("in_sync", "movie", "Movies")
+
+
+def test_trial_list(tmp_path, monkeypatch, capsys):
+    for i in range(30):
+        for p in (f"m/Film {i}/Film {i}.mkv", f"m/Film {i}/Extras/x.mkv", f"t/Show {i}/S1/e1.mkv", f"t/Show {i}/S1/e2.mkv"):
+            (tmp_path / p).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / p).write_text("")
+    monkeypatch.setattr(config, "MEDIA_PATHS", [str(tmp_path / "m"), str(tmp_path / "t")])
+    monkeypatch.setattr(config, "CONFIG_DIR", str(tmp_path))
+    app.trial(["Known Bad (2001)"])
+    got = app.wanted()
+    assert len(set(got)) == 21 and got[-1] == "known bad (2001)" and not any("extras" in x for x in got)
+    app.trial(["Another"])
+    assert app.wanted() == got + ["another"]                      # the random picks stay
+
+
+def test_text_parsing(tmp_path):
+    t = ("1\r\n00:00:01,000 --> 00:00:02,500\r\n[door slams]\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\n"
+         "<i>H\u00e9llo</i>\r\n\r\n3\r\n00:00:05,000 --> 00:00:06,000\r\n\u266a la la \u266a\r\n")
+    for enc in ("utf-8", "utf-16"):
+        (tmp_path / "a.srt").write_bytes(t.encode(enc))
+        assert media.read_text(str(tmp_path / "a.srt")) == [(3.0, 4.0)]
+    (tmp_path / "a.ass").write_text("[Events]\nDialogue: 0,0:00:01.50,0:00:02.00,Default,,0,0,0,,Hi, {\\i1}you\n")
+    assert media.read_text(str(tmp_path / "a.ass")) == [(1.5, 2.0)]
+    (tmp_path / "a.vtt").write_text("WEBVTT\n\n00:01.000 --> 00:02.000\nHi\n")
+    assert media.read_text(str(tmp_path / "a.vtt")) == [(1.0, 2.0)]
+
+
+def test_scan_keeps_results_and_retries_changes(tmp_path, monkeypatch):
+    root, conf = tmp_path / "media", tmp_path / "config"
+    (root / "A (2000)" / "Subs").mkdir(parents=True), (root / "B").mkdir(), (root / "A (2000)" / "Trailers").mkdir()
+    for p in ("A (2000)/A (2000).mkv", "A (2000)/Trailers/t.mkv", "B/B.mkv"):
+        (root / p).write_bytes(b"not a movie")
+        os.utime(root / p, (1e9, 1e9))
+    monkeypatch.setattr(config, "MEDIA_PATHS", [str(root)])
+    monkeypatch.setattr(config, "CONFIG_DIR", str(conf))
+    st = Store(str(conf))
+
+    def files():
+        return {r["title"]: r["status"] for r in st.db.execute("SELECT * FROM files")}
+    app.scan(st)
+    assert files() == {"A (2000)": "could_not_check", "B": "could_not_check"}
+    assert st.db.execute("SELECT DISTINCT reason FROM files").fetchone()[0] == "read_error"
+    seen = []
+    monkeypatch.setattr(app, "one", lambda s, i, p: seen.append(os.path.basename(p)))
+    app.scan(st)
+    assert seen == []                                             # nothing changed
+    (root / "A (2000)" / "Subs" / "English.srt").write_text("x")
+    app.scan(st)
+    assert seen == ["A (2000).mkv"]                               # a new separate subtitle
+    shutil.move(root, tmp_path / "gone")
+    root.mkdir()
+    app.scan(st)
+    assert len(files()) == 2                                      # an empty mount must not wipe results
+    assert "Check the media folder" in st.db.execute("SELECT message FROM scan").fetchone()[0]
+    root.rmdir()
+    shutil.move(tmp_path / "gone", root)
+    (root / "B" / "B.mkv").unlink()
+    (conf / "only.txt").write_text("a (2000)\n")
+    app.scan(st)
+    assert list(files()) == ["A (2000)"]

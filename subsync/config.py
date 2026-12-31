@@ -1,0 +1,21 @@
+"""Settings, all read from environment variables."""
+import os
+
+
+def _num(name, default, kind=float):
+    raw = os.environ.get(name, "").strip()
+    try:
+        return kind(raw) if raw else default
+    except ValueError:
+        raise SystemExit(f"Setting {name} must be a number, got {raw!r}")
+
+
+MEDIA_PATHS = [p for p in os.environ.get("MEDIA_PATHS", "/movies:/tv/TVShows:/tv/Anime").split(":") if p]
+CONFIG_DIR = os.environ.get("CONFIG_DIR", "/config")
+WORKERS = max(1, _num("WORKERS", 1, int))              # movies checked at once
+THRESHOLD_S = _num("THRESHOLD_SECONDS", 0.6)           # larger than this needs attention
+MAX_OFFSET_S = _num("MAX_OFFSET_SECONDS", 120.0)       # how far to search
+SCAN_INTERVAL_H = _num("SCAN_INTERVAL_HOURS", 24.0)    # 0 = scan once, then stay idle
+SETTLE_S = 600                                         # leave files alone until 10 min old
+MIN_CUES = 30
+MODEL = os.environ.get("VAD_MODEL", os.path.join(os.path.dirname(__file__), "silero_vad_16k_sequence.onnx"))

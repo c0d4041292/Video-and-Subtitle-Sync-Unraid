@@ -1,0 +1,5 @@
+*
+!subsync
+!web
+!run.sh
+**/__pycache__
