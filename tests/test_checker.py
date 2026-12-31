@@ -467,9 +467,41 @@ def test_new_rules_recheck_only_what_they_may_improve(tmp_path):
     assert st.pending() == 1 and st.take(True)["path"] == "/movies/a.mkv"
 
 
+GOOD = dict(status="in_sync", reason=None, message=None, max_offset_s=0.1, forced=0)
+LATE = dict(GOOD, status="needs_attention", reason="offset", message="Late.", max_offset_s=3)
+UNCLEAR = dict(GOOD, status="could_not_check", reason="unclear", message="Unclear.")
+
+
 def test_two_english_subtitles_are_flagged():
-    row = dict(status="in_sync", reason=None, message=None, max_offset_s=0.1, forced=0)
-    assert summary([row])["status"] == "in_sync"
-    assert summary([row, dict(row, forced=1)])["status"] == "in_sync"
-    two = summary([row, row])
-    assert two["reason"] == "multiple_subtitles" and two["english_subtitles"] == 2
+    forced = dict(GOOD, forced=1)
+    for rows, status, reason, words in (
+            ([GOOD], "in_sync", None, None),
+            ([GOOD, forced], "in_sync", None, None),
+            ([GOOD, GOOD], "extra_subtitles", "multiple_subtitles", "This video has 2 English subtitles. Their timing is fine."),
+            ([GOOD, GOOD, UNCLEAR], "extra_subtitles", "multiple_subtitles",
+             "This video has 3 English subtitles. 2 in sync, 1 could not be checked."),
+            ([GOOD, LATE], "needs_attention", "offset",
+             "Late. 1 of 2 subtitles are out of sync. This video has 2 English subtitles."),
+            ([UNCLEAR, UNCLEAR], "could_not_check", "unclear", "Unclear. This video has 2 English subtitles."),
+            ([UNCLEAR, UNCLEAR, forced], "could_not_check", "unclear", "Unclear. This video has 2 English subtitles.")):
+        got = summary(rows)
+        assert (got["status"], got["reason"], got["message"]) == (status, reason, words)
+
+
+def test_older_extra_subtitle_results_are_sorted_again_at_start(tmp_path):
+    st = Store(str(tmp_path))
+    cases = {"a": [GOOD, GOOD], "b": [UNCLEAR, UNCLEAR], "c": [LATE, GOOD]}
+    st.add({f"/movies/{x}.mkv": (describe(f"/movies/{x}.mkv", "/movies"), 1, 1, "") for x in cases})
+    for x, rows in cases.items():
+        old = dict(status="needs_attention", reason="offset" if x == "c" else "multiple_subtitles", message="old")
+        st.finish(st.take(True)["id"], dict(old, duration_s=1), [dict(r, source="external") for r in rows])
+    before = [r["checked_at"] for r in st.db.execute("SELECT checked_at FROM files ORDER BY path")]
+    st.db.close()
+    for _ in range(2):                                            # a second start changes nothing more
+        st = Store(str(tmp_path))
+        rows = st.db.execute("SELECT status, reason, message, checked_at FROM files ORDER BY path").fetchall()
+        assert [r["status"] for r in rows] == ["extra_subtitles", "could_not_check", "needs_attention"]
+        assert [r["reason"] for r in rows] == ["multiple_subtitles", "unclear", "offset"]
+        assert rows[2]["message"] == "old" and [r["checked_at"] for r in rows] == before
+        assert st.pending() == 0
+        st.db.close()
