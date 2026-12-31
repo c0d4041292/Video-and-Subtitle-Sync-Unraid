@@ -162,7 +162,8 @@ def test_replace_request(site, monkeypatch):
     db.execute("UPDATE files SET subs_signature=? WHERE id=1", (f"rules 2|{sub}:5:50",))
     for action, result, seen, version, offer in (
             ("search", "failed", [], 5, None), ("search", "kept", ["a"], 5, "sync"), ("sync", "no_fix", ["a"], 5, "delete"),
-            ("search", "kept", ["a", "b"], 5, "delete"), ("search", "kept", ["a"], 6, None),       # changed since then
+            ("search", "kept", ["a", "b"], 5, "delete"), ("search", "failed", [], 6, "delete"),
+            ("search", "kept", ["a"], 6, None),                                                    # changed since then
             ("search", "kept", ["c"], 5, "sync"), ("sync", "no_fix", ["c"], 5, "delete"),
             ("search", "replaced", ["c", "d"], 5, "sync"), ("search", "kept", None, None, "sync")):
         db.execute("INSERT INTO replacements (path,sub_path,state,action,result,seen,stamp) VALUES (?,?,'done',?,?,?,?)",
@@ -174,6 +175,16 @@ def test_replace_request(site, monkeypatch):
             assert site("/api/replace", {**ask, "action": a})[0] == (200 if a == offer else 409)
             for f in waiting.iterdir():
                 f.unlink()
+    # The file changed after a failed sync, and a search of the new one failed: still nothing to offer.
+    db.execute("DELETE FROM replacements")
+    db.execute("UPDATE files SET subs_signature=? WHERE id=1", (f"rules 2|{sub}:6:50",))
+    for action, result, version in (("sync", "no_fix", 5), ("search", "failed", 6)):
+        db.execute("INSERT INTO replacements (path,sub_path,state,action,result,seen,stamp) VALUES (?,?,'done',?,?,'[]',?)",
+                   (path, sub, action, result, f"{sub}:{version}:50"))
+    db.commit()
+    server._cached.clear()
+    assert site("/api/status")[1]["offers"] == {}
+
     db.execute("DELETE FROM replacements")
     db.execute("UPDATE subtitles SET status='in_sync' WHERE file_id=1")
     db.commit()

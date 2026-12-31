@@ -164,11 +164,11 @@ def read_replacements(db):
     offers = {}
     for r in db.execute(f"SELECT r.path, r.sub_path, r.result, {action} AS action, {now_path} AS now_path, {seen} AS seen, "
                         f"{stamp} AS stamp, f.subs_signature FROM replacements r JOIN files f ON f.path = r.path "
-                        "WHERE r.state = 'done' ORDER BY r.id"):
+                        "WHERE r.state = 'done' AND r.result IS NOT 'failed' ORDER BY r.id"):   # failed says nothing
         p, tried = r["now_path"] or r["sub_path"], set(json.loads(r["seen"] or "[]"))
         offer, unfixable = offers.get(p, (None, set()))[:2]
-        if r["action"] == "delete" or r["result"] == "failed":
-            offer = None if r["result"] == "deleted" else offer
+        if r["result"] == "deleted":
+            offer = None
         elif r["result"] == "no_fix":
             offer, unfixable = "delete", tried
         elif r["result"] == "kept" and offer == "delete" and unfixable and unfixable <= tried:
