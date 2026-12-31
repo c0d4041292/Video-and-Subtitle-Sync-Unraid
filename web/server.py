@@ -159,20 +159,26 @@ def read_replacements(db):
     if not has_table(db, "replacements"):
         return out
     present = {r["name"] for r in db.execute("PRAGMA table_info(replacements)")}
-    action, auto, now_path = (c if c in present else d for c, d in (
-        ("action", "'search'"), ("auto", "0"), ("now_path", "NULL")))
-    for r in db.execute(f"SELECT sub_path, result, {action} AS action, {now_path} AS now_path FROM replacements "
-                        "WHERE state = 'done' ORDER BY id"):
-        for p in {r["sub_path"], r["now_path"]} - {None}:
-            if r["action"] == "delete":
-                if r["result"] == "deleted":
-                    out["offers"].pop(p, None)
-            elif r["result"] == "no_fix":
-                out["offers"][p] = "delete"
-            elif r["result"] == "kept":
-                out["offers"].setdefault(p, "sync")
-            elif r["result"] in ("replaced", "synced"):
-                out["offers"][p] = "sync"
+    action, auto, now_path, seen, stamp = (c if c in present else d for c, d in (
+        ("action", "'search'"), ("auto", "0"), ("now_path", "NULL"), ("seen", "NULL"), ("stamp", "NULL")))
+    offers = {}
+    for r in db.execute(f"SELECT r.path, r.sub_path, r.result, {action} AS action, {now_path} AS now_path, {seen} AS seen, "
+                        f"{stamp} AS stamp, f.subs_signature FROM replacements r JOIN files f ON f.path = r.path "
+                        "WHERE r.state = 'done' ORDER BY r.id"):
+        p, tried = r["now_path"] or r["sub_path"], set(json.loads(r["seen"] or "[]"))
+        offer, unfixable = offers.get(p, (None, set()))[:2]
+        if r["action"] == "delete" or r["result"] == "failed":
+            offer = None if r["result"] == "deleted" else offer
+        elif r["result"] == "no_fix":
+            offer, unfixable = "delete", tried
+        elif r["result"] == "kept" and offer == "delete" and unfixable and unfixable <= tried:
+            pass                                  # searched again, but it is still the one that could not be synced
+        else:
+            offer = "sync"
+        # Only for the version of the file that was worked on. Older rows do not say which that was.
+        current = r["stamp"] is None or r["stamp"] in r["subs_signature"].split("|")
+        offers[p] = offer, unfixable, current
+    out["offers"] = {p: offer for p, (offer, _, current) in offers.items() if offer and current}
     out["replacements"] = [dict(r) for r in db.execute(
         f"SELECT r.path, r.sub_path, r.state, r.result, r.message, r.finished_at, {action} AS action, {auto} AS auto, "
         "f.title FROM replacements r LEFT JOIN files f ON f.path = r.path WHERE r.state != 'done' "

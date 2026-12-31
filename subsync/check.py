@@ -39,14 +39,16 @@ RULES = "2"                # raise to check everything again; store.RULES does s
 
 
 def signature(subs):
-    out = [f"rules {RULES}"]
-    for s in subs:
-        try:
-            st = os.stat(s)
-            out.append(f"{s}:{st.st_size}:{int(st.st_mtime)}")
-        except OSError:
-            pass
-    return "|".join(out)
+    return "|".join([f"rules {RULES}", *filter(None, map(stamp, subs))])
+
+
+def stamp(sub):
+    """Tells one version of a subtitle file from the next, without reading it."""
+    try:
+        st = os.stat(sub)
+    except OSError:
+        return None
+    return f"{sub}:{st.st_size}:{int(st.st_mtime)}"
 
 
 # "hi" is left out because it usually means "hearing impaired"; the words then decide.

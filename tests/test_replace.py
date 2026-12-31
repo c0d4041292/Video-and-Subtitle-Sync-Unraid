@@ -308,6 +308,9 @@ def test_delete_with_another_on_offer(film, known):
 def test_automatic_search(film, monkeypatch):
     stand = film.start([("a", text(2, offset=9))])
     film.worker.automatic()
+    assert film.store.replacement("waiting") is None                 # off unless asked for
+    monkeypatch.setattr(replace.config, "AUTO_SEARCHES", 10)
+    film.worker.automatic()
     r = film.store.replacement("waiting")
     assert r["auto"] == 1
     film.worker.one(r)

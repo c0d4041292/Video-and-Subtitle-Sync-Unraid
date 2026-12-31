@@ -503,8 +503,9 @@ function replaceControl(s, file) {
 const SEARCH_STATE = { waiting: "Waiting for its turn.", working: "Working on it.", restoring: "Putting the subtitle back." };
 function renderSearches() {
   const list = data.replacements || [], auto = data.can_replace ? data.auto_search : null;
+  const recent = new Set(list.filter(r => r.state === "done").slice(0, 3));
   $("searches").hidden = !list.length && !auto?.waiting;
-  $("search-list").replaceChildren(...list.slice(0, 10).map(r => el("li", {},
+  $("search-list").replaceChildren(...list.filter(r => r.state !== "done" || recent.has(r)).map(r => el("li", {},
     el("strong", {}, r.title || r.path.split("/").at(-1)), " ", r.message || SEARCH_STATE[r.state] || "",
     el("span", { className: "quiet" }, (r.auto ? " Automatic search." : "") + (r.finished_at ? " " + ago(r.finished_at) : "")))));
   $("search-auto").hidden = !auto?.waiting;

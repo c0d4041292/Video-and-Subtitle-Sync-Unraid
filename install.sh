@@ -5,7 +5,7 @@
 main() {
   set -euo pipefail
   local image="${SUBCHECKARR_IMAGE:-ghcr.io/c0d4041292/video-and-subtitle-sync-unraid:latest}" name=subcheckarr
-  local data=/mnt/user/appdata/subcheckarr port=8585 workers=1 threshold=0.6 hours=24 skip="" bazarr="" asked="" auto=10
+  local data=/mnt/user/appdata/subcheckarr port=8585 workers=1 threshold=0.6 hours=24 skip="" bazarr="" asked="" auto=0
   local movies="" tv=() trial="" all="" also=() size=() saved arg
 
   # --data must be known first, because the settings of the last install are kept there.

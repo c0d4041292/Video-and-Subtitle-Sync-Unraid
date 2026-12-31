@@ -35,9 +35,10 @@ NO_PROGRESS = "check_started_at=NULL,progress=NULL,progress_at=NULL"
 RULES = 3                                 # version of the checking rules, kept with each result
 CHANGED = ("unclear", "jump")             # results that rules newer than the kept ones may improve
 # Columns of replacements: action is 'search', 'sync' or 'delete'. now_path is the file it ended up with. seen is the
-# timing of every subtitle that was tried, so that it is not searched for again; NULL in rows from before it existed.
+# timing of every subtitle that was tried, so that it is not searched for again. stamp is the version of now_path, as in
+# subs_signature. Both are NULL in rows from before they existed.
 ACTION_COLUMNS = {"action": "TEXT NOT NULL DEFAULT 'search'", "auto": "INTEGER NOT NULL DEFAULT 0", "now_path": "TEXT",
-                  "seen": "TEXT"}
+                  "seen": "TEXT", "stamp": "TEXT"}
 SUBTITLE_COLUMNS = {"jump_at_s": "REAL"}
 
 

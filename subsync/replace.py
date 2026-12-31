@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 
 from . import bazarr, config, media
 from .bazarr import BazarrError
-from .check import _ext_tags, externals, judge
+from .check import _ext_tags, externals, judge, stamp
 from .retime import retime
 from .store import now
 
@@ -159,8 +159,9 @@ class Replacer:
 
     def finish(self, r, result, message, now_path=None, seen=()):
         log.info("%s: %s", os.path.basename(r["path"]), message)
+        now_path = now_path or r["sub_path"]
         self.store.update_replacement(r["id"], state="done", result=result, message=message, undo=None,
-                                      now_path=now_path or r["sub_path"], seen=json.dumps(sorted(set(seen))))
+                                      now_path=now_path, stamp=stamp(now_path) or "", seen=json.dumps(sorted(set(seen))))
         self.recheck(r["path"])
 
 

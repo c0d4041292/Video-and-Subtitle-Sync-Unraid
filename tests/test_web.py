@@ -156,15 +156,20 @@ def test_replace_request(site, monkeypatch):
     assert not any(x in json.dumps(status) for x in ("very-secret", "hidden.example", "internal"))
 
     db.execute("DELETE FROM replacements")
-    for c in ("action", "now_path"):
+    for c in ("action", "now_path", "seen", "stamp"):
         if c not in [r[1] for r in db.execute("PRAGMA table_info(replacements)")]:
             db.execute(f"ALTER TABLE replacements ADD COLUMN {c} TEXT")
-    for action, result, offer in (("search", "failed", None), ("search", "kept", "sync"), ("sync", "failed", "sync"),
-                                  ("sync", "no_fix", "delete"), ("search", "kept", "delete"), ("search", "replaced", "sync")):
-        db.execute("INSERT INTO replacements (path,sub_path,state,action,result) VALUES (?,?,'done',?,?)", (path, sub, action, result))
+    db.execute("UPDATE files SET subs_signature=? WHERE id=1", (f"rules 2|{sub}:5:50",))
+    for action, result, seen, version, offer in (
+            ("search", "failed", [], 5, None), ("search", "kept", ["a"], 5, "sync"), ("sync", "no_fix", ["a"], 5, "delete"),
+            ("search", "kept", ["a", "b"], 5, "delete"), ("search", "kept", ["a"], 6, None),       # changed since then
+            ("search", "kept", ["c"], 5, "sync"), ("sync", "no_fix", ["c"], 5, "delete"),
+            ("search", "replaced", ["c", "d"], 5, "sync"), ("search", "kept", None, None, "sync")):
+        db.execute("INSERT INTO replacements (path,sub_path,state,action,result,seen,stamp) VALUES (?,?,'done',?,?,?,?)",
+                   (path, sub, action, result, None if seen is None else json.dumps(seen), version and f"{sub}:{version}:50"))
         db.commit()
         server._cached.clear()
-        assert site("/api/status")[1]["offers"].get(sub) == offer
+        assert site("/api/status")[1]["offers"].get(sub) == offer, (action, result, seen)
         for a in ("sync", "delete"):
             assert site("/api/replace", {**ask, "action": a})[0] == (200 if a == offer else 409)
             for f in waiting.iterdir():

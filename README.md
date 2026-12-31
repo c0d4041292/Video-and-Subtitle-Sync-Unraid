@@ -28,9 +28,9 @@ data folder, readable only by the container, and is never sent to the page.
 This works on `.srt` files next to the video that Bazarr knows about, one at a time. A copy of the subtitle is always
 saved first, in the data folder under `replaced`.
 
-**Find another subtitle** runs by itself for subtitles that need attention: up to 10 a day, at least 10 minutes apart,
-because subtitle sites limit downloads. The same subtitle is not searched for twice. There is also a button.
-Bazarr deletes the subtitle, puts that download on its blacklist and searches again; if it did not download the subtitle
+**Find another subtitle** is a button on subtitles that are not in sync. With `--auto-search 10` it also runs by itself for
+subtitles that need attention: up to 10 a day here, at least 10 minutes apart, because subtitle sites limit downloads. The
+same subtitle is not searched for twice. Bazarr deletes the subtitle, puts that download on its blacklist and searches again; if it did not download the subtitle
 itself, it only searches. What it finds is compared with the speech, and up to two more are tried (one more when
 automatic). The best one is kept. If none is clearly better than the old one, the old one is put back.
 
@@ -64,7 +64,7 @@ To check everything after a trial, add ` -s -- --all` to the end of that line. R
 | `--hours N` | 24 | how often to look for new or changed files |
 | `--skip NAME` | none | leave out a library by its folder name, for example `--skip Anime`; `--skip ""` brings it back |
 | `--bazarr PORT` | none | turn on the "Find another subtitle" button; `--bazarr ""` turns it off |
-| `--auto-search N` | 10 | automatic searches in 24 hours, when Bazarr is set up; 0 leaves only the button |
+| `--auto-search N` | 0 | automatic searches in 24 hours, when Bazarr is set up; 0 leaves only the button |
 | `--trial` | | check about 20 random videos; an existing trial list is kept |
 | `--trial-size N` | | start a new trial with N random videos that have no result yet; earlier results are kept |
 | `--also NAME` | | add a video to the trial, by any part of its folder or file name |

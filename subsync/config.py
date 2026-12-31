@@ -17,7 +17,7 @@ WORKERS = max(1, _num("WORKERS", 1, int))              # movies checked at once
 THRESHOLD_S = _num("THRESHOLD_SECONDS", 0.6)           # larger than this needs attention
 MAX_OFFSET_S = _num("MAX_OFFSET_SECONDS", 120.0)       # how far to search
 SCAN_INTERVAL_H = _num("SCAN_INTERVAL_HOURS", 24.0)    # 0 = scan once, then stay idle
-AUTO_SEARCHES = max(0, _num("AUTO_SEARCHES", 10, int))   # automatic Bazarr searches in 24 hours; 0 = only by button
+AUTO_SEARCHES = max(0, _num("AUTO_SEARCHES", 0, int))   # automatic Bazarr searches in 24 hours; 0 = only by button
 SETTLE_S = 600                                         # leave files alone until 10 min old
 MIN_CUES = 30
 MODEL = os.environ.get("VAD_MODEL", os.path.join(os.path.dirname(__file__), "silero_vad_16k_sequence.onnx"))
