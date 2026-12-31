@@ -14,7 +14,7 @@ import pytest
 
 sys.path[:0] = [os.path.dirname(__file__), os.path.dirname(os.path.dirname(__file__))]
 from make_samples import movie, srt, subtitles
-from subsync import config, media, saved, store
+from subsync import config, media, mkv, saved, store
 from subsync import __main__ as app
 from subsync.align import STEP, cue_signal
 from subsync.check import _ext_tags, check, externals, judge, summary
@@ -114,7 +114,7 @@ def test_progress(lib, tmp_path):
     write(d / "Prog.srt", srt(subtitles(lines, 1)))
     ff("-i", wav, "-c:a", "flac", d / "Prog.mkv")
     got = []
-    check(str(d / "Prog.mkv"), [str(d / "Prog.srt")], lambda total, part, kind: got.append((total, part)))
+    check(str(d / "Prog.mkv"), [str(d / "Prog.srt")], lambda total, part, kind, why: got.append((total, part)))
     parts = [p for _, p in got[1:]]
     assert got[0][1] is None and parts[-1] == 1.0 and parts == sorted(parts) and len(parts) > 50
     assert all(abs(t - 2700) < 1 for t, _ in got) and abs(parts[len(parts) // 2] - 0.5) < 0.05
@@ -142,13 +142,14 @@ def test_quick_check(lib, tmp_path):
         return check(str(m), [str(write(tmp_path / "s.srt", srt(cues)))], lambda *a: got.append(a), True)
     cols, rows = run(subtitles(lines, 1))
     assert (cols["status"], cols["check_type"]) == ("in_sync", "quick") and abs(rows[0]["offset_s"]) < 0.25
-    assert {k for _, _, k in got} == {"quick"} and got[0][1] is None and got[-1][1] > 0.99
+    assert {k for _, _, k, _ in got} == {"quick"} and got[0][1] is None and got[-1][1] > 0.99
     cols, rows = run(subtitles(lines, 2, offset=2))
     assert (cols["reason"], cols["check_type"]) == ("offset", "quick") and abs(rows[0]["offset_s"] - 2) < 0.25
     cols, rows = run(subtitles(lines, 2, cuts=[(1400, 5)]))
     assert cols["reason"] == "jump" and abs(rows[0]["max_offset_s"] - 5) < 0.3
     cols, rows = run(subtitles(movie(8, 45)[1], 1))              # no clear answer: the whole file is read
-    assert (cols["reason"], cols["check_type"]) == ("unclear", "full") and got[-1] == (got[0][0], 1.0, "full")
+    assert (cols["reason"], cols["check_type"]) == ("unclear", "full") and got[-1] == (got[0][0], 1.0, "full", "unsure")
+    assert cols["full_reason"] == "unsure"
 
 
 def test_flagged_video_is_listened_to_once(lib, tmp_path, monkeypatch):
@@ -199,12 +200,52 @@ def test_saved_speech_has_a_limit(tmp_path, monkeypatch):
     assert np.abs(saved.load(str(tmp_path / "3"), dict(index=0)) - noise).max() <= 0.51 / saved.LEVELS
 
 
-def test_quick_is_full_when_subtitles_are_inside(lib):
+def test_quick_check_of_subtitles_inside(lib, tmp_path):
     d, wav, lines = lib
-    s = write(d / "in.srt", srt(subtitles(lines, 1)))
-    ff("-i", wav, "-i", s, "-map", 0, "-map", 1, "-c:a", "flac", d / "In.mkv")
-    cols, _ = check(str(d / "In.mkv"), [], None, True)
-    assert (cols["status"], cols["check_type"]) == ("in_sync", "full")
+    good, late = write(tmp_path / "a.srt", srt(subtitles(lines, 1))), write(tmp_path / "b.srt", srt(subtitles(lines, 2, offset=3)))
+    ff("-i", good, tmp_path / "a.ass")
+
+    def make(name, *extra):
+        ff("-i", wav, "-i", good, "-i", late, "-i", tmp_path / "a.ass", "-map", 0, "-map", 1, "-map", 2, "-map", 3, "-c", "copy",
+           "-c:a", "flac", "-metadata:s:s:0", "language=cze", "-metadata:s:s:1", "language=eng", *extra, tmp_path / name)
+        return str(tmp_path / name)
+    m = make("In.mkv")
+    cols, rows = check(m, [], None, True)
+    assert (cols["check_type"], cols["full_reason"], cols["reason"], cols["english_subtitles"]) == ("quick", None, "offset", 2)
+    assert [r["stream_index"] for r in rows] == [2, 3] and abs(rows[0]["offset_s"] - 3) < 0.25 and rows[1]["status"] == "in_sync"
+    full, _ = check(m, [])
+    assert (full["check_type"], full["full_reason"], full["reason"]) == ("full", None, "offset")
+    no_index = tmp_path / "Bare.mkv"
+    no_index.write_bytes(open(m, "rb").read().replace(b"\x1c\x53\xbb\x6b", b"\x1c\x53\xbb\x6c"))
+    cols, _ = check(str(no_index), [], None, True)
+    assert (cols["check_type"], cols["full_reason"], cols["reason"]) == ("full", "embedded", "offset")
+
+    # The index gives the same lines as reading everything.
+    streams = media.probe(m)["streams"]
+    tracks = [s for s in streams if s["codec_type"] == "subtitle"]
+    want = media.read(m, tracks, streams[0], str(tmp_path))[1]
+    got = media.indexed_cues(m, tracks, tracks)
+    assert got.keys() == want.keys() and all(np.allclose(got[k], want[k], atol=0.02) for k in want)
+
+
+def test_a_damaged_index_is_noticed(lib, tmp_path):
+    d, wav, lines = lib
+    s = write(tmp_path / "s.srt", srt(subtitles(lines[:60], 1)))
+    ff("-t", 200, "-i", wav, "-i", s, "-map", 0, "-map", 1, "-c:a", "libopus", "-b:a", "16k", "-c:s", "copy", tmp_path / "x.mkv")
+    data, rng = (tmp_path / "x.mkv").read_bytes(), np.random.default_rng(1)
+    assert len(mkv.lines(tmp_path / "x.mkv", [0], 1)[0]) > 50
+    unusable = 0
+    for n in range(600):
+        b = bytearray(data)
+        area = (0, 1500) if n % 2 else (len(b) - 3000, len(b))    # the headers, and the index at the end
+        for i in rng.integers(*area, 6):
+            b[i] = rng.integers(256)
+        (tmp_path / "y.mkv").write_bytes(b if n % 10 else b[:rng.integers(len(b))])
+        try:
+            mkv.lines(tmp_path / "y.mkv", [0], 1)
+        except mkv.Unusable:                                      # and nothing else
+            unusable += 1
+    assert unusable > 100
 
 
 def test_wrong_subtitles_are_not_called_in_sync(lib):
@@ -621,3 +662,31 @@ def test_videos_at_once(small, monkeypatch):
                     ('{"videos_at_once": "3"}', 2), ('{"videos_at_once": 99}', 4), ('{"videos_at_once": 1}', 1)):
         settings.write_text(text)
         assert app.at_once() == n
+
+
+def test_why_a_check_was_full(tmp_path):
+    st = Store(str(tmp_path))
+    st.add({"/movies/a.mkv": (describe("/movies/a.mkv", "/movies"), 1, 1, "")})
+    done = dict(duration_s=1, status="in_sync", reason=None, message=None)
+
+    def why():
+        return st.db.execute("SELECT full_reason FROM files").fetchone()[0]
+    r = st.take(True)
+    st.progress(r["id"], 9, 0.1, "full")
+    st.request(["/movies/a.mkv"], "quick")                        # a scan is already busy with it
+    st.progress(r["id"], 9, 0.2, "full")
+    assert why() == "running"
+    st.finish(r["id"], done, [])
+    assert why() == "running" and not st.requested()
+    st.request(["/movies/a.mkv"], "quick")
+    r = st.take(False)
+    assert why() is None and r["check_type"] == "quick"
+    st.progress(r["id"], 9, None, "full", "embedded")
+    assert why() == "embedded"
+    st.finish(r["id"], dict(done, full_reason="embedded"), [])
+    assert [r[0] for r in st.db.execute("SELECT full_reason FROM history ORDER BY id")] == ["running", "embedded"]
+    with st.db:
+        st.db.execute("DROP VIEW history"), st.db.execute("ALTER TABLE checks DROP COLUMN full_reason")
+    st.db.close()
+    st = Store(str(tmp_path))                                     # made by the version before
+    assert [r[0] for r in st.db.execute("SELECT full_reason FROM history")] == [None, None]

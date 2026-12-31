@@ -30,7 +30,7 @@ STATUSES = ("pending", "checking", "in_sync", "extra_subtitles", "needs_attentio
 ADDED_COLUMNS = {"kind": "'movie'", "series": "NULL", "season": "NULL", "episode": "NULL",
                  "episode_end": "NULL", "library": "'Movies'", "requested_at": "NULL",
                  "check_started_at": "NULL", "progress": "NULL", "progress_at": "NULL",
-                 "check_type": "NULL"}
+                 "check_type": "NULL", "full_reason": "NULL"}
 
 
 class ResultsError(Exception):
@@ -74,6 +74,7 @@ def files_with(db, col, statuses, where="", values=()):
         "SELECT id, path, title, duration_s, status, reason, message, checked_at, "
         f"{col['kind']} AS kind, {col['series']} AS series, {col['season']} AS season, "
         f"{col['episode']} AS episode, {col['episode_end']} AS episode_end, {col['check_type']} AS check_type, "
+        f"{col['full_reason']} AS full_reason, "
         f"COALESCE({col['library']}, 'Other') AS library FROM files f "
         f"WHERE status IN ({marks}) {where}", (*statuses, *values))}
     for r in db.execute(
@@ -112,7 +113,8 @@ def being_checked(db, col):
     return {
         "checking": [dict(r) for r in db.execute(
             f"SELECT id, title, duration_s, {col['check_started_at']} AS started_at, "
-            f"{col['progress']} AS progress, {col['progress_at']} AS progress_at, {col['check_type']} AS check_type "
+            f"{col['progress']} AS progress, {col['progress_at']} AS progress_at, {col['check_type']} AS check_type, "
+            f"{col['full_reason']} AS full_reason "
             "FROM files WHERE status = 'checking' ORDER BY id")],
         "last_checked": db.execute("SELECT MAX(checked_at) FROM files").fetchone()[0],
     }
@@ -205,7 +207,8 @@ def read_history(db, kind, find, offset):
     start_reading(db)
     if not has_table(db, "history"):               # made by the checker when it starts
         return {"history": [], "more": False}
-    copy = "h.copy" if any(r["name"] == "copy" for r in db.execute("PRAGMA table_info(history)")) else "NULL"
+    present = {r["name"] for r in db.execute("PRAGMA table_info(history)")}
+    copy, full_reason = (f"h.{c}" if c in present else "NULL" for c in ("copy", "full_reason"))
     where, values = [], []
     if kind in ("checks", "fixes"):
         where.append("h.action = 'check'" if kind == "checks" else "h.action != 'check'")
@@ -214,7 +217,7 @@ def read_history(db, kind, find, offset):
         values.append("%" + "".join("!" + c if c in "!%_" else c for c in find) + "%")
     rows = db.execute(
         "SELECT h.id, h.at, h.action, h.path, h.sub_path, h.result, h.reason, h.message, h.check_type, h.auto, "
-        f"{copy} AS copy, f.title FROM history h LEFT JOIN files f ON f.path = h.path "
+        f"{copy} AS copy, {full_reason} AS full_reason, f.title FROM history h LEFT JOIN files f ON f.path = h.path "
         + ("WHERE " + " AND ".join(where) if where else "") + " ORDER BY h.at DESC, h.id DESC LIMIT ? OFFSET ?",
         (*values, HISTORY_PAGE + 1, offset)).fetchall()
     return {"history": [dict(r) for r in rows[:HISTORY_PAGE]], "more": len(rows) > HISTORY_PAGE}

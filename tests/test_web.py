@@ -253,6 +253,26 @@ def test_history(site):
     assert site("/api/history?offset=x&find=%27;")[0] == 200
 
 
+def test_why_a_quick_check_became_full(site):
+    import sqlite3
+    db = sqlite3.connect(server.DB_PATH)
+    sample.build().backup(db)
+    history = "CREATE VIEW history AS SELECT id, checked_at AS at, NULL AS started_at, 'check' AS action, path, NULL AS sub_path, " \
+              "status AS result, reason, message, check_type, 0 AS auto{} FROM files WHERE checked_at IS NOT NULL"
+
+    def reasons():
+        server._cached.clear()
+        answers = (("/api/progress", "checking"), ("/api/files?status=needs_attention", "files"), ("/api/history", "history"))
+        return [{v["full_reason"] for v in site(url)[1][key]} for url, key in answers]
+    db.execute(history.format(""))
+    db.commit()
+    assert reasons() == [{None}] * 3                               # an older results file
+    db.executescript("DROP VIEW history; ALTER TABLE files ADD COLUMN full_reason TEXT; UPDATE files SET full_reason = 'embedded';"
+                     + history.format(", full_reason"))
+    assert reasons() == [{"embedded"}] * 3
+    db.close()
+
+
 def test_both_kinds_of_check_can_be_asked_for(site):
     path = site.movies + "/One (2001)"
     for kind in ("quick", "full", "quick"):

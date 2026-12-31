@@ -10,7 +10,7 @@ import tempfile
 import numpy as np
 import onnxruntime
 
-from . import config
+from . import config, mkv
 
 onnxruntime.disable_telemetry_events()
 log = logging.getLogger("subsync")
@@ -196,7 +196,10 @@ def looks_english(path):
     """A guess from the words, for subtitles that do not say their language. Unsure counts as English."""
     if path.lower().endswith((".sup", ".idx")):       # pictures, no words to look at
         return True
-    s = load_text(path)
+    return english_words(load_text(path))
+
+
+def english_words(s):
     words = re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?", re.sub(r"<[^>]*>|\{[^}]*\}", "", s).lower())
     if len(words) < 100:
         return True
@@ -319,17 +322,52 @@ def image_cues(path):
         if "pts_time" in k:
             by.setdefault(k["stream_index"], []).append(
                 (float(k["pts_time"]), float(k.get("duration_time", 0) or 0), int(k["size"])))
-    out = {}
-    for i, pk in by.items():
-        pk.sort()
-        pgs, cues = codec.get(i) == "hdmv_pgs_subtitle", []
-        for n, (t, dur, size) in enumerate(pk):
-            if pgs and size < 64:            # a "clear the screen" packet
-                continue
-            nxt = pk[n + 1][0] if n + 1 < len(pk) else t + 3
-            cues.append((t, t + dur if dur and not pgs else min(nxt, t + 7)))
-        out[i] = clean(cues)
-    return out
+    return {i: _pictures(pk, codec.get(i)) for i, pk in by.items()}
+
+
+def _pictures(pk, codec):
+    """pk: [(time, how long or 0, size in bytes)]"""
+    pk.sort()
+    pgs, cues = codec == "hdmv_pgs_subtitle", []
+    for n, (t, dur, size) in enumerate(pk):
+        if pgs and size < 64:                # a "clear the screen" packet
+            continue
+        nxt = pk[n + 1][0] if n + 1 < len(pk) else t + 3
+        cues.append((t, t + dur if dur and not pgs else min(nxt, t + 7)))
+    return clean(cues)
+
+
+def indexed_cues(path, tracks, subs, start=0.0):
+    """What read() returns for these subtitle streams, without reading the whole file. None if the file has no good index.
+
+    tracks: all subtitle streams of the file, in order. start: the file's first time, which ffmpeg counts from."""
+    try:
+        got = mkv.lines(path, [tracks.index(s) for s in subs], len(tracks))
+    except mkv.Unusable as e:
+        log.info("Subtitles in %s need a full read: %s", path, e)
+        return None
+    cues = {}
+    for s in subs:
+        found = [(t - start, e and e - start, c, size) for t, e, c, size in got[tracks.index(s)]]
+        codec, tags = s.get("codec_name"), s.get("tags", {})
+        said = next((v for k, v in tags.items() if k.upper().startswith("NUMBER_OF_FRAMES") and v.isdigit()), None)
+        if len(found) < 0.9 * int(said) if said else not found:
+            log.info("Subtitles in %s need a full read: the index does not list them all", path)
+            return None
+        if codec in IMAGE_CODECS:
+            cues[s["index"]] = _pictures([(t, e - t if e else 0, size) for t, e, _, size in found], codec)
+            continue
+        if codec not in ("subrip", "srt", "ass", "ssa", "text"):
+            return None
+        texts = [c.decode("utf-8", "replace") for _, _, c, _ in found]
+        if codec in ("ass", "ssa"):
+            texts = [(t.split(",", 8) + [""] * 9)[8].replace("\\N", " ") for t in texts]
+        if spoken_language(s) is None and not english_words(" ".join(texts)):
+            cues[s["index"]] = None
+            continue
+        after = [t for t, *_ in found[1:]] + [float("inf")]
+        cues[s["index"]] = _spoken([(t, e or min(n, t + 7), x) for (t, e, *_), n, x in zip(found, after, texts)])
+    return cues
 
 
 def read_external(path):

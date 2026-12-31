@@ -27,12 +27,12 @@ PRAGMA user_version = 1;
 # The log of finished checks, which outlives the videos. The page reads the history view, which adds the finished work on
 # subtitles.
 CHECKS = """CREATE TABLE checks (id INTEGER PRIMARY KEY, path TEXT NOT NULL, started_at TEXT, finished_at TEXT NOT NULL,
-  check_type TEXT, status TEXT NOT NULL, reason TEXT, message TEXT)"""
+  check_type TEXT, status TEXT NOT NULL, reason TEXT, message TEXT, full_reason TEXT)"""
 HISTORY = """CREATE VIEW history AS
   SELECT 'check-' || id AS id, finished_at AS at, started_at, 'check' AS action, path, NULL AS sub_path, status AS result,
-    reason, message, check_type, 0 AS auto, NULL AS copy FROM checks
+    reason, message, check_type, 0 AS auto, NULL AS copy, full_reason FROM checks
   UNION ALL
-  SELECT 'subtitle-' || id, finished_at, requested_at, action, path, sub_path, result, NULL, message, NULL, auto, copy
+  SELECT 'subtitle-' || id, finished_at, requested_at, action, path, sub_path, result, NULL, message, NULL, auto, copy, NULL
     FROM replacements WHERE state='done' AND finished_at IS NOT NULL"""
 KEEP_PER_VIDEO, KEEP_CHECKS = 10, 50000
 # Added after the first release; older results files get them at start.
@@ -41,7 +41,7 @@ NEW_COLUMNS = {"kind": "TEXT NOT NULL DEFAULT 'movie'", "library": "TEXT", "seri
 NAME = ["title", *NEW_COLUMNS]
 STATE_COLUMNS = {"requested_at": "TEXT", "english_subtitles": "INTEGER", "rules": "INTEGER",
                  "check_started_at": "TEXT", "progress": "REAL", "progress_at": "TEXT",
-                 "check_type": "TEXT", "requested_type": "TEXT"}
+                 "check_type": "TEXT", "requested_type": "TEXT", "full_reason": "TEXT"}
 NO_PROGRESS = "check_started_at=NULL,progress=NULL,progress_at=NULL"
 RULES = 3                                 # version of the checking rules, kept with each result
 CHANGED = ("unclear", "jump")             # results that rules newer than the kept ones may improve
@@ -117,12 +117,14 @@ class Store:
                             "('pending','checking') ORDER BY checked_at")
             self.db.execute("CREATE INDEX checks_path ON checks(path, id)")
             self.db.execute("CREATE INDEX checks_time ON checks(finished_at)")
+        elif "full_reason" not in {r["name"] for r in self.db.execute("PRAGMA table_info(checks)")}:
+            self.db.execute("ALTER TABLE checks ADD COLUMN full_reason TEXT")
         self.db.execute("DROP VIEW IF EXISTS history")     # it may have changed since
         self.db.execute(HISTORY)
 
     def _log(self, cols):
-        self.db.execute("INSERT INTO checks (path,started_at,finished_at,check_type,status,reason,message) SELECT path,"
-                        "check_started_at,:checked_at,:check_type,:status,:reason,:message FROM files WHERE id=:id", cols)
+        self.db.execute("INSERT INTO checks (path,started_at,finished_at,check_type,status,reason,message,full_reason) SELECT path,"
+                        "check_started_at,:checked_at,:check_type,:status,:reason,:message,coalesce(:full_reason,full_reason) FROM files WHERE id=:id", cols)
         self.db.execute("DELETE FROM checks WHERE id IN (SELECT id FROM checks WHERE path=(SELECT path FROM files WHERE id=?) "
                         "ORDER BY id DESC LIMIT -1 OFFSET ?)", (cols["id"], KEEP_PER_VIDEO))
         self.db.execute("DELETE FROM checks WHERE id <= (SELECT id FROM checks ORDER BY id DESC LIMIT 1 OFFSET ?)", (KEEP_CHECKS,))
@@ -162,6 +164,9 @@ class Store:
             for p in paths:
                 self.db.execute("UPDATE files SET requested_at=coalesce(requested_at, ?), requested_type=?, status=CASE "
                                 "status WHEN 'checking' THEN status ELSE 'pending' END WHERE path=?", (now(), kind, p))
+                if kind == "quick":               # a full check that is already running will do, but say so
+                    self.db.execute("UPDATE files SET full_reason='running' WHERE path=? AND status='checking' AND "
+                                    "check_type='full' AND full_reason IS NULL", (p,))
 
     def request_note(self, problem):
         """Show why a request failed, and take that down again after one that works."""
@@ -180,15 +185,16 @@ class Store:
                                 "ORDER BY requested_at IS NULL, requested_at, path LIMIT 1", (scanning,)).fetchone()
             if r:
                 self.db.execute("UPDATE files SET status='checking',check_started_at=?,progress=NULL,progress_at=NULL,"
-                                "check_type=coalesce(requested_type, ?),requested_type=NULL WHERE id=?",
+                                "full_reason=NULL,check_type=coalesce(requested_type, ?),requested_type=NULL WHERE id=?",
                                 (now(), default, r["id"]))
                 r = self.db.execute("SELECT id, path, check_type FROM files WHERE id=?", (r["id"],)).fetchone()
             return r
 
-    def progress(self, fid, duration, fraction, kind):
+    def progress(self, fid, duration, fraction, kind, why=None):
         with self.lock, self.db:
-            self.db.execute("UPDATE files SET duration_s=?,progress=?,progress_at=?,check_type=? WHERE id=? AND status='checking'",
-                            (duration, fraction, now(), kind, fid))
+            self.db.execute("UPDATE files SET duration_s=?,progress=?,progress_at=?,check_type=?,"
+                            "full_reason=coalesce(?, full_reason) WHERE id=? AND status='checking'",
+                            (duration, fraction, now(), kind, why, fid))
 
     def requested(self):
         with self.lock:
@@ -199,11 +205,11 @@ class Store:
             return self.db.execute("SELECT count(*) FROM files WHERE status='pending'").fetchone()[0]
 
     def finish(self, fid, cols, rows):
-        cols = {"english_subtitles": None, "check_type": "full", **cols, "checked_at": now(), "rules": RULES, "id": fid}
+        cols = {"english_subtitles": None, "check_type": "full", "full_reason": None, **cols, "checked_at": now(), "rules": RULES, "id": fid}
         with self.lock, self.db:
             self._log(cols)
             self.db.execute("UPDATE files SET duration_s=:duration_s,status=:status,reason=:reason,message=:message,"
-                            "checked_at=:checked_at,english_subtitles=:english_subtitles,check_type=:check_type,"
+                            "checked_at=:checked_at,english_subtitles=:english_subtitles,check_type=:check_type,full_reason=coalesce(:full_reason,full_reason),"
                             f"rules=:rules,{NO_PROGRESS} WHERE id=:id", cols)
             # A full check asked for while a quick one was running still has to be done. Anything else is settled now.
             self.db.execute("UPDATE files SET status='pending' WHERE id=? AND requested_type='full' AND check_type='quick'",
