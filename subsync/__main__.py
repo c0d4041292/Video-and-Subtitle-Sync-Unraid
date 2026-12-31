@@ -16,6 +16,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import timedelta
 
 from . import bazarr, config
+from .arrivals import Arrivals
 from .check import check, externals, signature
 from .names import describe
 from .replace import Replacer
@@ -128,12 +129,12 @@ def picker(root, done):
 def reporter(store, fid):
     last = 0.0
 
-    def report(duration, fraction, kind, why=None):
+    def report(duration, fraction, kind, why=None, compared=None):
         nonlocal last
         # Often enough to see it move, seldom enough not to keep the disk busy. The first and last always count.
-        if time.time() - last >= 2 or fraction in (None, 1.0):
+        if time.time() - last >= 2 or fraction is None or fraction == 1.0 and not compared:
             last = time.time()
-            store.progress(fid, duration, fraction, kind, why)
+            store.progress(fid, duration, fraction, kind, why, compared)
     return report
 
 
@@ -201,7 +202,8 @@ def scan(store):
             return True
         if p.startswith(unsure) or r["requested_at"]:
             return False
-        return p not in seen or (p not in found and r["checked_at"] is None)
+        # One that Radarr or Sonarr reported while the folders were being listed is there all the same.
+        return p not in seen and not os.path.isfile(p) or p not in found and r["checked_at"] is None
     store.drop(gone)
     log.info("%d videos found, %d to check, %d at a time", len(found), store.pending(), at_once())
     store.scan(state="checking", message=msg)
@@ -292,6 +294,7 @@ def main():
                 log.exception("Could not take in check requests")
     threading.Thread(target=watch, daemon=True).start()
     threading.Thread(target=Replacer(store, stop, root_of, lambda p: accept(store, p), look).run, daemon=True).start()
+    threading.Thread(target=Arrivals(store, stop, root_of, look, lambda p: accept(store, p), is_video).run, daemon=True).start()
 
     def loop():
         while not stop.is_set():

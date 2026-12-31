@@ -11,6 +11,7 @@ import uuid
 
 CONFIG_DIR = os.environ.get("CONFIG_DIR", "/config")
 MAX_WAITING = 100
+MAX_ARRIVALS = 5000
 MAX_REPLACING = 10
 CHECK_TYPES = ("full", "quick")
 
@@ -118,6 +119,35 @@ def save(target, content):
 def leave(kind, request):
     # The time comes first in the name, so that the checker can take them in order.
     save(os.path.join(CONFIG_DIR, kind, f"{time.time_ns()}-{uuid.uuid4().hex[:8]}.json"), request)
+
+
+def arrived(app, event, new, gone, moved):
+    """Pass on what Radarr or Sonarr reported. Returns what is wrong, or None.
+
+    Paths are only compared here: the checker looks at the disk, and ignores anything that is not in a library."""
+    mounted = [p.rstrip("/") for p in os.environ.get("MEDIA_PATHS", "/movies").split(":") if p.strip("/")]
+    paths = new + gone + [p for pair in moved for p in pair]
+    strange = next((p for p in paths if not any(inside(os.path.normpath(p), m) for m in mounted)), None)
+    if paths and not strange:
+        folder = os.path.join(CONFIG_DIR, "arrivals")
+        if os.path.isdir(folder) and len(os.listdir(folder)) >= MAX_ARRIVALS:
+            raise BrowseError(503, "Too many messages are waiting.")
+        leave("arrivals", {"app": app, "event": event, "new": new, "gone": gone, "moved": moved})
+    problem = strange and f"It reported a video at {strange[:300]}, but this app has no such folder."
+    with _settings_lock:
+        save(os.path.join(CONFIG_DIR, "connections.json"),
+             connections() | {app: {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "event": event, "problem": problem}})
+    return problem
+
+
+def connections():
+    """When Radarr and Sonarr were last heard from: {app: {"at", "event", "problem"}}."""
+    try:
+        with open(os.path.join(CONFIG_DIR, "connections.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        return {k: v for k, v in d.items() if isinstance(v, dict)}
+    except (OSError, ValueError, AttributeError):
+        return {}
 
 
 def waiting():
