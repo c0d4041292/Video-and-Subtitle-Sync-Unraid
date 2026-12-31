@@ -12,9 +12,9 @@ import tempfile
 import time
 from datetime import datetime, timedelta
 
-from . import bazarr, config, media
+from . import bazarr, config, media, saved
 from .bazarr import BazarrError
-from .check import _ext_tags, externals, judge, stamp
+from .check import _ext_tags, complete, externals, judge, stamp
 from .retime import retime
 from .store import now
 
@@ -36,10 +36,11 @@ class Refused(Exception):
 
 
 class Replacer:
-    """Works through button presses, one at a time. root_of and recheck come from the scanner."""
+    """Works through button presses, one at a time. root_of, recheck and look come from the scanner."""
 
-    def __init__(self, store, stop, root_of, recheck):
+    def __init__(self, store, stop, root_of, recheck, look):
         self.store, self.stop, self.root_of, self.recheck = store, stop, root_of, recheck
+        self.look = look
         self.auto_after, self.looked, self.known = 0.0, float("-inf"), {}
 
     def run(self):
@@ -115,8 +116,7 @@ class Replacer:
         return not any(self.known[key][1] in json.loads(b["seen"] or "[]") for b in before)
 
     def one(self, r):
-        self.store.update_replacement(r["id"], state="working", message=None if r["action"] == "delete" else
-                                      "Listening to the video first.")
+        self.store.update_replacement(r["id"], state="working", message=None)
         log.info("%s: %s", r["action"], r["sub_path"])
         attempt, again = Attempt(self, r), False
         try:
@@ -137,7 +137,7 @@ class Replacer:
         if again or attempt.throttled:            # nobody could look properly, so it may be searched for again later
             self.auto_after = time.time() + AUTO_PAUSE_S
             attempt.seen = []
-        self.finish(r, result, message, attempt.now_path, attempt.seen)
+        self.finish(r, result, message, attempt.now_path, attempt.seen, attempt.result_holds)
 
     def put_back(self, r, why):
         """Undo after trouble. If Bazarr cannot do it now, it stays "restoring" and is tried again every minute."""
@@ -157,12 +157,13 @@ class Replacer:
         what = "The old subtitle was put back." if d["first"] else "The best subtitle found until then was kept."
         self.finish(r, "failed", f"{why} {what}", kept, [])
 
-    def finish(self, r, result, message, now_path=None, seen=()):
+    def finish(self, r, result, message, now_path=None, seen=(), holds=lambda: False):
         log.info("%s: %s", os.path.basename(r["path"]), message)
         now_path = now_path or r["sub_path"]
         self.store.update_replacement(r["id"], state="done", result=result, message=message, undo=None,
                                       now_path=now_path, stamp=stamp(now_path) or "", seen=json.dumps(sorted(set(seen))))
-        self.recheck(r["path"])
+        if not holds():
+            self.recheck(r["path"])
 
 
 class Attempt:
@@ -170,6 +171,10 @@ class Attempt:
         self.owner, self.store, self.id, self.pause = owner, owner.store, r["id"], owner.pause
         self.path, self.old, self.tries = r["path"], r["sub_path"], AUTO_TRIES if r["auto"] else TRIES
         self.now_path, self.seen, self.throttled = self.old, [], False
+        self.timing, self.surprise = timing(self.old), False
+        self.before = self.look()
+        if self.before and not self.store.is_current(self.path, self.before):
+            self.before = None
 
     def tell(self, message):
         self.store.update_replacement(self.id, message=message)
@@ -182,7 +187,7 @@ class Attempt:
         root = self.owner.root_of(self.path)
         if root is None or not os.path.isfile(self.path) or not os.path.isfile(self.old):
             raise Refused("The video or its subtitle is no longer there.")
-        self.seen = [timing(self.old)]
+        self.seen = [self.timing]
         if not self.old.lower().endswith(".srt") or self.old not in english(self.path):
             raise Refused("Only English .srt files next to the video can be changed.")
         item = client.find(os.path.relpath(self.path, root), self.store.kind(self.path))
@@ -193,13 +198,31 @@ class Attempt:
             raise Refused("Bazarr does not know this subtitle file. Its Scan Disk button may help.")
         self.folder = os.path.join(COPIES, str(self.id))
         os.makedirs(self.folder, exist_ok=True)
-        return client, item, sub, shutil.copyfile(self.old, os.path.join(self.folder, os.path.basename(self.old)))
+        copy = shutil.copyfile(self.old, os.path.join(self.folder, os.path.basename(self.old)))
+        self.store.update_replacement(self.id, copy=where(copy))
+        return client, item, sub, copy
 
-    def listen(self, copy):
-        if not cues(copy):
-            raise Refused("The current subtitle could not be read, so it could not be put back later.")
-        speech = listen(self.path)
-        return speech, measure(speech, copy)
+    def result_holds(self):
+        """Whether the kept result still goes, so that the video needs no new check: the old subtitle is in place, and
+        neither the video nor its other subtitles changed."""
+        after = self.look()
+        if not self.before or not after or self.surprise or self.now_path != self.old:
+            return False
+        others = [[s for s in f[3].split("|") if not s.startswith(self.old + ":")] for f in (self.before, after)]
+        return bool(self.before[1:3] == after[1:3] and others[0] == others[1] and self.timing
+                    and timing(self.old) == self.timing and self.store.still_holds(self.path, self.before, after))
+
+    def look(self):
+        try:
+            return self.owner.look(self.path)
+        except (OSError, TypeError):              # gone, or no longer in a library
+            return None
+
+    def listen(self, copy, why):
+        speech = listen(self.path, lambda: self.tell(why))
+        old = measure(speech, copy)
+        self.surprise = old["status"] == "in_sync"
+        return speech, old
 
     def delete(self):
         copy = os.path.join(COPIES, str(self.id), os.path.basename(self.old))
@@ -229,7 +252,7 @@ class Attempt:
 
     def sync(self):
         client, item, sub, copy = self.open()
-        speech, old = self.listen(copy)
+        speech, old = self.listen(copy, "Listening to the video first.")
         if old["status"] == "in_sync":
             return "kept", "The subtitle turned out to be in sync, so nothing was changed."
         self.tell("Working out the right times.")
@@ -253,12 +276,17 @@ class Attempt:
 
     def search(self):
         client, item, sub, copy = self.open()
-        speech, old = self.listen(copy)
-        if old["status"] == "in_sync":
-            return "kept", "The current subtitle turned out to be in sync, so nothing was changed."
-
+        if not cues(copy):
+            raise Refused("The current subtitle could not be read, so it could not be put back later.")
         # Saved before each change: which subtitle to have in the end, and which files came and went on the way.
-        best = old
+        # Listening can take minutes, so it waits until there is something to compare. The exception is a subtitle that
+        # changed since it was checked: it may be fine by now.
+        speech = old = best = None
+        if not self.before:
+            speech, old = self.listen(copy, "The files changed since the last check. Listening to the video first.")
+            best = old
+            if self.surprise:
+                return "kept", "The current subtitle turned out to be in sync, so nothing was changed."
         undo = dict(item=item, sub=sub, copy=copy, first=True, files=[self.old])
         self.store.update_replacement(self.id, undo=json.dumps(undo))
         here, tried, said = self.old, 0, ""
@@ -279,8 +307,18 @@ class Attempt:
             tried, here = tried + 1, new
             if here not in undo["files"]:
                 undo["files"].append(here)
+            again = timing(here) in self.seen
             self.seen.append(timing(here))
+            if again:                             # one that is known to be no better
+                self.store.update_replacement(self.id, undo=json.dumps(undo))
+                continue
             found = shutil.copyfile(here, os.path.join(self.folder, f"found {tried}.srt"))
+            self.store.update_replacement(self.id, undo=json.dumps(undo))
+            if speech is None:
+                speech, old = self.listen(copy, "Bazarr found one. Listening to the video to compare them.")
+                best = old
+                if self.surprise:
+                    break
             self.tell("Checking the subtitle that Bazarr found.")
             got = measure(speech, found)
             log.info("Subtitle %d: %s %s", tried, got["status"], got["message"] or "")
@@ -295,7 +333,9 @@ class Attempt:
         self.tell("Finishing up.")
         self.now_path = settle(client, self.path, undo, self.pause)
         self.throttled = not tried and "throttled" in said.lower()
-        if best["status"] == "in_sync":
+        if self.surprise:
+            return "kept", "The subtitle that was already there turned out to be in sync, so it was put back."
+        if best and best["status"] == "in_sync":
             return "replaced", "Bazarr found another subtitle, and it is in sync."
         if best is not old:
             return "replaced", f"Bazarr found a better subtitle, but it is not in sync yet. {best['message']}"
@@ -350,12 +390,21 @@ def better(new, old):
     return old["status"] == "needs_attention" and abs(new["max_offset_s"]) < 0.8 * abs(old["max_offset_s"])
 
 
-def listen(path):
-    audio = media.pick_audio(media.probe(path).get("streams", []))
+def listen(path, starting):
+    """The speech in the whole video. starting() is called if it has to be listened to now."""
+    info = media.probe(path)
+    audio = media.pick_audio(info.get("streams", []))
     if not audio:
         raise Refused("This video has no English audio track.")
-    with tempfile.TemporaryDirectory(prefix="subsync-") as tmp:
-        return media.read(path, [], audio, tmp)[0]
+    speech = saved.load(path, audio)
+    if speech is None:
+        starting()
+        with tempfile.TemporaryDirectory(prefix="subsync-") as tmp:
+            speech = media.read(path, [], audio, tmp)[0]
+        if not complete(speech, float(info.get("format", {}).get("duration") or 0)):
+            raise Refused("The audio stops well before the end of the file.")
+        saved.save(path, audio, speech)
+    return speech
 
 
 def measure(speech, sub):

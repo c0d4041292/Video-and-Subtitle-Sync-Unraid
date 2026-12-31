@@ -12,7 +12,7 @@ import signal
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import timedelta
 
 from . import bazarr, config
@@ -61,6 +61,11 @@ def walk(top, root, errors):
 def details(path, root, alone):
     st = os.stat(path)
     return describe(path, root), st.st_size, st.st_mtime, signature(externals(path, alone))
+
+
+def look(path):
+    folder = os.path.dirname(path)
+    return details(path, root_of(path), sum(is_video(n) for n in os.listdir(folder)) == 1)
 
 
 def list_videos(known=()):
@@ -132,13 +137,23 @@ def reporter(store, fid):
     return report
 
 
-def default_check():
-    """'quick' or 'full', as chosen on the settings page. Read for each video, so a change needs no restart."""
+def setting(name):
+    """What was chosen on the settings page, or None. Read each time, so a change needs no restart."""
     try:
         with open(os.path.join(config.CONFIG_DIR, "settings.json"), encoding="utf-8") as f:
-            return "quick" if json.load(f)["default_check"] == "quick" else "full"
+            return json.load(f)[name]
     except (OSError, ValueError, KeyError, TypeError):
-        return "full"
+        return None
+
+
+def default_check():
+    return "quick" if setting("default_check") == "quick" else "full"
+
+
+def at_once():
+    """How many videos to check at the same time. The settings page wins over WORKERS from the installer."""
+    n = setting("videos_at_once")
+    return min(n, config.MAX_WORKERS) if type(n) is int and n >= 1 else config.WORKERS
 
 
 def one(store, fid, path, kind="full"):
@@ -159,13 +174,19 @@ def one(store, fid, path, kind="full"):
 
 
 def work(store, scanning):
-    """Check everything that is waiting. Requests that arrive meanwhile are taken next."""
-    def run():
-        while not stop.is_set() and (r := store.take(scanning, default_check())):
-            one(store, r["id"], r["path"], r["check_type"])
-    with ThreadPoolExecutor(config.WORKERS) as ex:
-        for f in [ex.submit(run) for _ in range(config.WORKERS)]:
-            f.result()
+    """Check everything that is waiting. Requests that arrive meanwhile are taken next.
+
+    When fewer videos at once are chosen meanwhile, the ones that are running are finished first."""
+    running = set()
+    with ThreadPoolExecutor(config.MAX_WORKERS) as ex:
+        while True:
+            while len(running) < at_once() and not stop.is_set() and (r := store.take(scanning, default_check())):
+                running.add(ex.submit(one, store, r["id"], r["path"], r["check_type"]))
+            if not running:
+                return
+            done, running = wait(running, timeout=2, return_when=FIRST_COMPLETED)
+            for f in done:
+                f.result()
 
 
 def scan(store):
@@ -186,7 +207,7 @@ def scan(store):
             return False
         return p not in seen or (p not in found and r["checked_at"] is None)
     store.drop(gone)
-    log.info("%d videos found, %d to check, %d at a time", len(found), store.pending(), config.WORKERS)
+    log.info("%d videos found, %d to check, %d at a time", len(found), store.pending(), at_once())
     store.scan(state="checking", message=msg)
     work(store, True)
 
@@ -274,7 +295,7 @@ def main():
             except Exception:                     # a full disk, for example; try again shortly
                 log.exception("Could not take in check requests")
     threading.Thread(target=watch, daemon=True).start()
-    threading.Thread(target=Replacer(store, stop, root_of, lambda p: accept(store, p)).run, daemon=True).start()
+    threading.Thread(target=Replacer(store, stop, root_of, lambda p: accept(store, p), look).run, daemon=True).start()
 
     def loop():
         while not stop.is_set():
