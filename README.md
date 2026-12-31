@@ -57,8 +57,16 @@ about 30 KB per movie in the data folder, and never more than 200 MB in all.
 
 Bazarr's own rules still apply. With a high minimum score it will often find nothing else.
 
-## Update, or change a setting
-Run the same command again. With no folders given, it reuses the settings of the last install:
+## Update
+On Unraid's Docker page, press "Check for Updates". When Subcheckarr shows "apply update", click it. Settings and results are
+kept. A video that is being checked at that moment starts over.
+
+The install command sets this up, so an install from before this was added needs the command below once more. A few updates
+also change how the container itself is started; those need the command too, and their notes say so. The first time, the
+command also turns on "Autostart" on the Docker page, because Unraid starts only those containers after a restart of the server.
+
+## Change a setting
+Run the install command again. With no folders given, it reuses the settings of the last install:
 
     curl -fsSL https://raw.githubusercontent.com/c0d4041292/Video-and-Subtitle-Sync-Unraid/main/install.sh | bash
 
@@ -86,6 +94,9 @@ To check everything after a trial, add ` -s -- --all` to the end of that line. R
 | `--all` | | end the trial and check everything |
 
 A new threshold applies to files checked from then on.
+
+Change these with the command rather than with "Edit" on the Docker page: the command does not know about changes made
+there, and the next time it runs it puts its own settings back.
 
 ## Useful commands
     docker logs -f subcheckarr                                                 # follow along

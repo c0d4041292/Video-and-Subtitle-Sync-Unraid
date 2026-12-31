@@ -111,16 +111,18 @@ main() {
     echo "Moved $data to $move_to"
     data="$move_to"
   fi
+  # Also written to Unraid's own description of the container, so that both start it the same way.
+  local options=(--restart unless-stopped --user 99:100 --cap-drop ALL --security-opt no-new-privileges --memory 4g --cpu-shares 128)
+  local webui="http://[IP]:[PORT:8585]" icon="https://raw.githubusercontent.com/c0d4041292/Video-and-Subtitle-Sync-Unraid/main/icon.png"
+  local templates=/boot/config/plugins/dockerMan/templates-user managed=()
+  if [ -d /boot/config/plugins/dockerMan ]; then managed=(--label net.unraid.docker.managed=dockerman); fi
   docker rm -f "$name" >/dev/null 2>&1 || true
-  docker run -d --name "$name" --restart unless-stopped \
-    --user 99:100 --cap-drop ALL --security-opt no-new-privileges \
-    --memory 4g --cpu-shares 128 \
+  docker run -d --name "$name" "${options[@]}" "${managed[@]}" \
     -e MEDIA_PATHS="$(IFS=:; echo "${paths[*]}")" -e WORKERS="$workers" \
     -e THRESHOLD_SECONDS="$threshold" -e SCAN_INTERVAL_HOURS="$hours" \
     -e SKIP_LIBRARIES="$skip" "${extra[@]}" \
     -p "$port:8585" "${mounts[@]}" -v "$data:/config" \
-    --label net.unraid.docker.webui="http://[IP]:[PORT:8585]" \
-    --label net.unraid.docker.icon="https://raw.githubusercontent.com/c0d4041292/Video-and-Subtitle-Sync-Unraid/main/icon.png" \
+    --label net.unraid.docker.webui="$webui" --label net.unraid.docker.icon="$icon" \
     "$image" >/dev/null || { go_back; die "The container could not start. See the message above."; }
 
   local i
@@ -130,6 +132,9 @@ main() {
       keep[1]="$data"
       printf '%s\n' "${keep[@]}" > "$data/install-settings"
       if [ -n "$old" ]; then docker rm "$old_name" >/dev/null || true; fi
+      if [ -n "${managed[*]}" ]; then
+        register || echo "Unraid's Docker page could not be set up for updates. Use this command to update."
+      fi
       if [ -f "$data/only.txt" ]; then
         echo "Checking only what is listed in $data/only.txt. Use --all to check everything."
       fi
@@ -149,6 +154,61 @@ go_back() {
   if [ -n "$move_to" ]; then mv -T "$move_to" "$old_data" || { echo "Your settings and results are in $move_to."; return 0; }; fi
   if [ -n "$old" ]; then docker start "$old_name" >/dev/null && echo "The earlier version is running again."; fi
 }
+
+# Uses the variables of main. Unraid's Docker page updates a container by making it again from this file, so everything
+# that "docker run" gets above must be in here too.
+register() {
+  local file="$templates/my-$name.xml" auto_file=/var/lib/docker/unraid-autostart first="" host=() i
+  [ -e "$file" ] || first=1
+  if [ ${#extra[@]} -gt 0 ]; then host=("${extra[@]:0:2}"); fi
+  mkdir -p "$templates" || return 1
+  {
+    echo '<?xml version="1.0"?>'
+    echo '<Container version="2">'
+    echo "  <Name>$name</Name>"
+    echo "  <Repository>$(xml "$image")</Repository>"
+    echo "  <Registry>https://github.com/c0d4041292/Video-and-Subtitle-Sync-Unraid</Registry>"
+    echo "  <Network>bridge</Network>"
+    echo "  <Shell>bash</Shell>"
+    echo "  <Privileged>false</Privileged>"
+    echo "  <Project>https://github.com/c0d4041292/Video-and-Subtitle-Sync-Unraid</Project>"
+    echo "  <Overview>Finds movies and episodes whose subtitles are early, late or drifting.</Overview>"
+    echo "  <WebUI>$webui</WebUI>"
+    echo "  <Icon>$icon</Icon>"
+    echo "  <ExtraParams>${options[*]} ${host[*]}</ExtraParams>"
+    config Port "Web page" 8585 tcp "$port"
+    config Path "Results and settings" /config rw "$data"
+    for i in "${!folders[@]}"; do config Path "Media $((i + 1))" "${paths[i]}" ro "${folders[i]}"; done
+    config Variable "Media folders" MEDIA_PATHS "" "$(IFS=:; echo "${paths[*]}")"
+    config Variable "Videos at once" WORKERS "" "$workers"
+    config Variable "Seconds off that need attention" THRESHOLD_SECONDS "" "$threshold"
+    config Variable "Hours between scans" SCAN_INTERVAL_HOURS "" "$hours"
+    config Variable "Libraries to leave out" SKIP_LIBRARIES "" "$skip"
+    if [ -n "$bazarr" ]; then
+      config Variable "Bazarr address" BAZARR_URL "" "$address"
+      config Variable "Automatic searches a day" AUTO_SEARCHES "" "$auto"
+    fi
+    echo '</Container>'
+  } > "$file.new" || return 1
+  mv "$file.new" "$file" || return 1
+  # Unraid stops every container when it shuts down and then starts only those in this list. It is added once, so that
+  # the switch on the Docker page keeps working.
+  if [ -n "$first" ] && [ -d "${auto_file%/*}" ] && ! grep -qE "^$name( |\$)" "$auto_file" 2>/dev/null; then
+    echo "$name" >> "$auto_file" || return 1
+  fi
+  # Unraid remembers which version it last saw. Without this it would offer the version that was just installed.
+  if command -v php >/dev/null; then
+    php -r '$f = "/var/lib/docker/unraid-update-status.json"; $s = json_decode((string)@file_get_contents($f), true);
+      if (isset($s[$argv[1]])) { unset($s[$argv[1]]); file_put_contents($f, json_encode($s, JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES)); }' "$image" || true
+  fi
+}
+
+# One setting in Unraid's file: type, name, place in the container, mode, value.
+config() {
+  echo "  <Config Name=\"$2\" Target=\"$(xml "$3")\" Default=\"\" Mode=\"$4\" Description=\"\" Type=\"$1\" Display=\"always\" Required=\"false\" Mask=\"false\">$(xml "$5")</Config>"
+}
+
+xml() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g'; }
 
 # Uses the variables of main. The key goes from the keyboard to a file that only the container can read.
 setup_bazarr() {
