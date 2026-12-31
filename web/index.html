@@ -214,7 +214,7 @@ tr.episode > td:first-child { padding-left: 30px; }
           <label><input type="radio" name="default-check" value="full"> <strong>Full check</strong>
             <span class="quiet">Reads the whole file. Slower, and the most reliable.</span></label>
           <label><input type="radio" name="default-check" value="quick"> <strong>Quick check</strong>
-            <span class="quiet">Reads parts of the file. Faster, but it can miss a problem that only affects a short stretch.</span></label>
+            <span class="quiet">Listens to about a quarter of a movie and a third of an episode. It can miss a small jump near the end. It switches to a full check when it isn't sure, and for videos with English subtitles inside the file, because reading those means reading the whole file.</span></label>
         </fieldset>
         <p class="quiet">This is used for the normal scan. It applies to videos checked from now on, and earlier results stay as they are. Under "Browse media" you can pick either check for a video or folder.</p>
         <p id="settings-note" role="status"></p>
