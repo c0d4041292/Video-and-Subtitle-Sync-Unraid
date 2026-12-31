@@ -24,6 +24,7 @@
   }
 }
 * { box-sizing: border-box; }
+html { overflow-anchor: none; }  /* keepPlace() does this, also in browsers that cannot */
 body { margin: 0; background: var(--page); color: var(--ink);
   font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 main { max-width: 1120px; margin: 0 auto; padding: 28px 20px 60px; }
@@ -66,6 +67,8 @@ header { margin-bottom: 24px; }
 
 .searches { margin-bottom: 28px; }
 .searches h2 { font-size: 15px; font-weight: 650; margin: 0 0 6px; }
+.searches ul ul { padding-left: 18px; margin: 4px 0; }
+.searches .name { display: inline-flex; max-width: 100%; }
 .searches ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; overflow-wrap: anywhere; }
 #search-auto { margin-top: 6px; }
 .replace.buttons { display: flex; align-items: center; margin-top: 10px; }
@@ -80,6 +83,7 @@ header { margin-bottom: 24px; }
 #settings label { display: grid; grid-template-columns: auto 1fr; gap: 0 10px; cursor: pointer; }
 #settings label span { grid-column: 2; }
 #settings input { margin: 4px 0 0; width: 16px; height: 16px; accent-color: var(--focus); }
+#look { margin-top: 32px !important; }
 #settings > p { margin-top: 18px; }
 
 .now { margin-top: 26px; }
@@ -135,6 +139,26 @@ tr.episode > td:first-child { padding-left: 30px; }
 .episode .name { font-weight: 500; }
 .detail td { background: var(--hover); padding: 12px 12px 16px 27px; }
 .detail.inner td { padding-left: 49px; }
+
+/* Compact lists: one line for each row. What is cut off or left out shows when the row is opened. */
+.compact tr.file > td, .compact .browse td { padding-top: 5px; padding-bottom: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.compact .name { white-space: nowrap; max-width: 100%; box-sizing: border-box; }
+.compact .name > span:first-child, .compact .searches li { overflow: hidden; text-overflow: ellipsis; }
+.compact .name > .quiet { flex: none; }
+.compact .searches li { white-space: nowrap; }
+.compact .browse td:last-child { overflow: visible; }
+.compact .browse .state { display: inline-flex; margin-right: 14px; }
+.compact .browse .buttons { flex-wrap: nowrap; }
+.compact .folder { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.compact .browse .act { padding-top: 1px; padding-bottom: 1px; }
+.compact .now ul { gap: 6px; }
+.compact .now li { display: grid; grid-template-columns: minmax(0, 1fr) 180px; gap: 14px; align-items: center; }
+.compact .now .line > strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.compact .now .meter { margin: 0; }
+.compact .now li > .quiet { display: none; }
+.compact .c-title { width: 32%; } .compact .c-why { width: 22%; } .compact .c-off { width: 14%; }
+.compact .c-drift { width: 10%; } .compact .c-conf { width: 9%; } .compact .c-when { width: 13%; }
+.compact .extra .c-title { width: 46%; }
 .detail ul { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 10px; }
 .path { font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--ink-2); }
 .act { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 4px 12px; cursor: pointer; }
@@ -164,9 +188,18 @@ tr.episode > td:first-child { padding-left: 30px; }
   main { padding: 20px 14px 40px; }
   .c-drift, .c-conf, .c-when, .c-why { display: none; }
   .c-title { width: 64%; } .c-off { width: 36%; }
-  .failed .c-title { width: 48%; } .failed .c-why { display: table-cell; width: 52%; }
+  .compact .c-title { width: 68%; } .compact .c-off { width: 32%; }
+  .failed .c-title, .compact .failed .c-title { width: 48%; } .failed .c-why, .compact .failed .c-why { display: table-cell; width: 52%; }
   .synced .c-title { width: 64%; }
+  .compact .browse th:nth-child(1) { width: 35%; } .compact .browse th:nth-child(2) { width: 27%; } .compact .browse th:nth-child(3) { width: 38%; }
+  .compact .browse td, .compact .folder { white-space: normal; }  /* too narrow for one line, so up to two */
+  .compact .browse .state { margin-right: 8px; gap: 4px; }
+  .compact .word { display: none; }
+  .compact .browse .act { padding-left: 8px; padding-right: 8px; }
+  .compact .now li { grid-template-columns: minmax(0, 1fr) 90px; }
   .extra .c-title { width: 42%; } .extra .c-tracks { width: 28%; } .extra .c-off { width: 30%; }
+  .compact .extra .c-title { width: 56%; } .compact .extra .c-tracks { width: 18%; } .compact .extra .c-off { width: 26%; }
+  .compact td, .compact th button { padding-left: 6px; padding-right: 6px; }
   .browse th:nth-child(1) { width: 36%; } .browse th:nth-child(2) { width: 36%; } .browse th:nth-child(3) { width: 28%; }
   .tabs { gap: 4px 18px; flex-wrap: wrap; }
   .counts { gap: 12px 28px; }
@@ -225,6 +258,11 @@ tr.episode > td:first-child { padding-left: 30px; }
             <span class="quiet">Listens to about a quarter of a movie and a third of an episode. It can miss a small jump near the end. It switches to a full check when it isn't sure, and for videos with English subtitles inside the file, because reading those means reading the whole file.</span></label>
         </fieldset>
         <p class="quiet">This is used for the normal scan. It applies to videos checked from now on, and earlier results stay as they are. Under "Browse media" you can pick either check for a video or folder.</p>
+        <fieldset id="look">
+          <legend>How lists look</legend>
+          <label><input type="checkbox" id="compact"> <strong>Compact lists</strong>
+            <span class="quiet">Shows each video, show or folder on one line. Open a row to see everything about it.</span></label>
+        </fieldset>
         <p id="settings-note" role="status"></p>
       </div>
       <table id="table">
@@ -273,11 +311,8 @@ const EMPTY = {
 };
 
 let data = null, library = "", tab = "needs_attention", sort = FIRST_SORT.needs_attention, limit = PAGE;
-/* These lists can be long, so each is loaded only while it is open. */
-const LISTS = {
-  in_sync: { url: "/api/in-sync", files: null, version: "" },
-  extra_subtitles: { url: "/api/extra-subtitles", files: null, version: "" },
-};
+/* These lists can be long, so each is loaded only while it is open, and again only after something changed. */
+const LISTS = Object.fromEntries(Object.keys(FIRST_SORT).map(key => [key, { files: null, version: "" }]));
 let folder = { path: "", roots: [], entries: null, results: {}, waiting: [], error: "" }, confirming = "";
 let replacing = "";  // the subtitle whose "Find another subtitle" button was pressed once
 const open = new Set();
@@ -319,6 +354,28 @@ function confidenceText(s) {
   if (s.confidence == null && !s.confidence_level) return "Not measured";
   const level = s.confidence_level ? s.confidence_level[0].toUpperCase() + s.confidence_level.slice(1) : "";
   return s.confidence == null ? level : `${level} ${s.confidence.toFixed(2)}`.trim();
+}
+
+/* Puts new rows in place of old ones, but leaves equal ones alone, so that a click or a selection is not lost. */
+function patch(parent, rows) {
+  const old = [...parent.children];
+  rows.forEach((row, i) => { if (!old[i]) parent.append(row); else if (!old[i].isEqualNode(row)) old[i].replaceWith(row); });
+  old.slice(rows.length).forEach(row => row.remove());
+}
+
+/* Runs an update and then scrolls so that what was at the top of the window is still there. */
+const PLACES = "#searches, #bar, #counts, #libs, #now, #tabs, #rows > tr, #entries > tr";
+const places = () => [...document.querySelectorAll(PLACES)].map(n => [n.dataset.key || n.id, n]);
+function keepPlace(update) {
+  const seen = scrollY <= 0 ? [] : places().map(([key, n]) => [key, n.getBoundingClientRect()])
+    .filter(([, box]) => box.height && box.bottom > 0);
+  update();
+  if (!seen.length) return;
+  const now = new Map(places());
+  for (const [key, box] of seen) {
+    const top = now.get(key)?.getBoundingClientRect();
+    if (top?.height) { if (Math.abs(top.top - box.top) >= 0.5) scrollBy({ top: top.top - box.top, behavior: "instant" }); return; }
+  }
 }
 
 /* A file is listed by its worst subtitle: the one furthest from the audio. */
@@ -399,6 +456,7 @@ function track(v) {
 
 function cell(key, f) {
   const td = el("td", { className: COLUMNS[key].cls });
+  if (data.settings.compact) return compactCell(td, key, f);
   if (key === "title") {
     td.append(el("button", { className: "name", "aria-expanded": String(open.has(String(f.id))), "data-id": f.id }, el("span", {}, f.title,
       f.episodes ? el("div", { className: "quiet light" }, plural(f.episodes.length, "episode")) : null)));
@@ -436,6 +494,30 @@ function cell(key, f) {
     const types = new Set((f.episodes || [f]).map(x => checkName(x.check_type)));
     td.append(el("div", { className: "quiet" }, types.size === 1 ? [...types][0].split(" ")[0] : "Quick and full"));
   }
+  return td;
+}
+
+function compactCell(td, key, f) {
+  const up = f.episodes ? "Up to " : "", w = f.worst;
+  if (key === "title") {
+    td.append(el("button", { className: "name", "aria-expanded": String(open.has(String(f.id))), "data-id": f.id }, el("span", {}, f.title),
+      f.episodes ? el("span", { className: "quiet light" }, count(f.episodes.length), el("span", { className: "word" }, " episodes")) : null));
+    td.title = f.episodes ? `${f.title}, ${plural(f.episodes.length, "episode")}` : f.title;
+    return td;
+  }
+  if (key !== "why" && key !== "checked") td.classList.add("num");
+  const worstOffset = w.max_offset_s ?? w.offset_s, counts = (f.episodes || [f]).map(englishCount);
+  const text = {
+    why: () => f.episodes ? f.ranked.map(([r, n]) => f.ranked.length > 1 ? `${r} (${n})` : r).join(", ") : PROBLEM[f.reason] || f.message || "",
+    offset: () => worstOffset == null ? "Not measured"
+      : (up || (Math.abs(worstOffset - w.offset_s) >= 0.5 ? "Up to " : "")) + offsetText(worstOffset),
+    drift: () => (w.drift_s == null || Math.abs(w.drift_s) < 0.05 ? "" : up) + driftText(w.drift_s),
+    confidence: () => f.episodes && w.confidence != null ? `${w.confidence.toFixed(2)}+` : confidenceText(w),
+    tracks: () => Math.min(...counts) === Math.max(...counts) ? count(counts[0]) : `${count(Math.min(...counts))} to ${count(Math.max(...counts))}`,
+    checked: () => f.checked_at ? ago(f.checked_at) : "",
+  }[key]();
+  td.append(...(text.startsWith("Up to ") ? [el("span", { className: "word" }, "Up to "), text.slice(6)] : [text]));
+  td.title = key === "checked" && f.checked_at ? localTime(f.checked_at) : key === "why" && !f.episodes && f.message || text;
   return td;
 }
 
@@ -503,11 +585,30 @@ function replaceControl(s, file) {
 const SEARCH_STATE = { waiting: "Waiting for its turn.", working: "Working on it.", restoring: "Putting the subtitle back." };
 function renderSearches() {
   const list = data.replacements || [], auto = data.can_replace ? data.auto_search : null;
-  const recent = new Set(list.filter(r => r.state === "done").slice(0, 3));
   $("searches").hidden = !list.length && !auto?.waiting;
-  $("search-list").replaceChildren(...list.filter(r => r.state !== "done" || recent.has(r)).map(r => el("li", {},
-    el("strong", {}, r.title || r.path.split("/").at(-1)), " ", r.message || SEARCH_STATE[r.state] || "",
-    el("span", { className: "quiet" }, (r.auto ? " Automatic search." : "") + (r.finished_at ? " " + ago(r.finished_at) : "")))));
+  // Work on episodes of one show shares a line. Everything under way is shown, and the three newest that are done.
+  const groups = new Map();
+  for (const r of list) { const key = r.series || r.path; groups.set(key, [...(groups.get(key) || []), r]); }
+  let done = 0;
+  const shown = [...groups].filter(([, work]) => work.some(r => r.state !== "done") || ++done <= 3);
+  const item = r => {
+    const li = el("li", {}, el("strong", {}, r.title || r.path.split("/").at(-1)), " ", r.message || SEARCH_STATE[r.state] || "",
+      el("span", { className: "quiet" }, (r.auto ? " Automatic search." : "") + (r.finished_at ? " " + ago(r.finished_at) : "")));
+    if (data.settings.compact) li.title = li.textContent;
+    return li;
+  };
+  patch($("search-list"), shown.flatMap(([key, work]) => {
+    if (!work[0].series || new Set(work.map(r => r.path)).size < 2) return work.slice(0, 3).map(item);
+    const id = "fixes:" + key, left = work.filter(r => r.state !== "done").length, isOpen = open.has(id);
+    const button = el("button", { className: "name", "aria-expanded": String(isOpen), "data-id": id }, el("span", {}, key),
+      el("span", { className: "quiet light" }, [left && `${count(left)} under way`, work.length - left && `${count(work.length - left)} done`].filter(Boolean).join(", ")));
+    button.addEventListener("click", () => {
+      isOpen ? open.delete(id) : open.add(id);
+      renderSearches();
+      document.querySelector(`[data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+    });
+    return [el("li", {}, button, isOpen ? el("ul", {}, ...work.map(item)) : null)];
+  }));
   $("search-auto").hidden = !auto?.waiting;
   $("search-auto").textContent = auto?.waiting ? `${plural(auto.waiting, "more flagged subtitle")} will be searched for automatically.`
     + (auto.next_at ? ` Next one: ${localTime(auto.next_at)}.` : "") : "";
@@ -530,7 +631,8 @@ function checkButtons(path, state) {
   return el("span", { className: "buttons" }, ...Object.keys(CHECKS).map(type => checkButton(path, type)));
 }
 function checkButton(path, type) {
-  const button = el("button", { className: "act", "data-id": `check:${type}:${path}` }, CHECKS[type]);
+  const button = el("button", { className: "act", "data-id": `check:${type}:${path}`, "aria-label": CHECKS[type] },
+    CHECKS[type].split(" ")[0], el("span", { className: "word" }, " check"));
   button.addEventListener("click", async () => {
     button.disabled = true;
     try {
@@ -557,11 +659,20 @@ function resultCell(entry, known) {
     td.append(el("span", { className: "quiet" }, entry.folder ? "Nothing checked yet" : "Not checked yet"));
     return td;
   }
+  if (data.settings.compact && found.length > 1) {
+    // Numbers only, in the colours of the totals above, so that a problem is never cut off behind a long line.
+    td.append(...found.map(k => el("span", { className: "state", title: STATUS[k] },
+      el("span", { className: "key " + (k === "pending" || k === "checking" ? "remaining" : k), "aria-hidden": "true" }),
+      el("span", { className: "num" }, count(known.counts[k]), el("span", { className: "hidden-text" }, " " + STATUS[k])))));
+    td.title = found.map(k => `${STATUS[k]}: ${count(known.counts[k])}`).join("\n");
+    return td;
+  }
   const single = found.length === 1 && known.counts[found[0]] === 1;
   td.append(...found.map(k => el("div", { className: "state" },
     el("span", { className: "key " + (k === "pending" || k === "checking" ? "remaining" : k), "aria-hidden": "true" }),
     el("span", { className: "num" }, single ? STATUS[k] : `${STATUS[k]} (${count(known.counts[k])})`))));
-  if (known.reason) td.append(el("div", { className: "quiet" }, PROBLEM[known.reason] || ""));
+  if (known.reason && data.settings.compact) td.append(el("span", { className: "quiet" }, PROBLEM[known.reason] || ""));
+  else if (known.reason) td.append(el("div", { className: "quiet" }, PROBLEM[known.reason] || ""));
   return td;
 }
 
@@ -575,8 +686,8 @@ function entryRow(entry) {
   } else {
     action = checkButtons(entry.path, state);
   }
-  return el("tr", {},
-    el("td", {}, entry.folder
+  return el("tr", { "data-key": entry.path },
+    el("td", { title: data.settings.compact ? entry.name : "" }, entry.folder
       ? el("button", { className: "folder", "data-id": entry.path, onclick: () => openFolder(entry.path) }, entry.library ? libraryName(entry.name) : entry.name)
       : entry.name),
     resultCell(entry, known), el("td", {}, action));
@@ -599,7 +710,7 @@ function renderFolder() {
   $("browse-error").textContent = folder.error;
   const wanted = $("find").value.trim().toLowerCase();
   const shown = (folder.entries || []).filter(e => e.name.toLowerCase().includes(wanted));
-  $("entries").replaceChildren(...shown.slice(0, limit).map(entryRow));
+  patch($("entries"), shown.slice(0, limit).map(entryRow));
   $("browse-table").hidden = !shown.length;
   $("browse-empty").hidden = !!shown.length || !!folder.error;
   $("browse-empty").textContent = !folder.entries ? "Opening the folder. This can take a few seconds if the disk was asleep."
@@ -641,10 +752,11 @@ function showMore(total, render) {
 async function loadList(key) {
   const list = LISTS[key], version = `${addCounts(data.libraries)[key]} ${data.last_checked}`;
   if (list.version === version) return;
-  const got = await getJson(list.url + (isSample ? "?sample=1" : ""));
+  const got = await getJson(`/api/files?status=${key}${isSample ? "&sample=1" : ""}`);
   if (got.error) return;
   got.files.forEach(f => f.worst = worst(f));
-  Object.assign(list, { files: got.files, version });
+  // The version of what arrived, which can be a moment older or newer than the counts. The next refresh then loads it again.
+  Object.assign(list, { files: got.files, version: `${got.files.length} ${got.last_checked}` });
 }
 
 function renderView() {
@@ -660,29 +772,30 @@ function renderView() {
   $("foot").textContent = "";
   if (browsing) return renderFolder();
   for (const box of document.getElementsByName("default-check")) box.checked = box.value === data.settings.default_check;
+  $("compact").checked = data.settings.compact;
 }
 
 function renderRows() {
   const wanted = $("find").value.trim().toLowerCase();
-  const list = LISTS[tab], loading = list && !list.files;
-  const inTab = (list ? list.files || [] : data.files).filter(f => f.status === tab && (!library || f.library === library));
+  const list = LISTS[tab], loading = !list.files;
+  const inTab = (list.files || []).filter(f => f.status === tab && (!library || f.library === library));
   const shown = groupSeries(inTab.filter(f => `${f.title} ${f.series || ""}`.toLowerCase().includes(wanted))).sort(compare);
   const cols = TAB_COLUMNS[tab];
   const focused = document.activeElement?.dataset?.id;
 
   function rows(f, inner) {
     const row = el("tr", { className: inner ? "file episode" : "file" }, ...cols.map(c => cell(c, f)));
-    row.dataset.file = f.id;
+    row.dataset.file = row.dataset.key = f.id;
     if (!open.has(String(f.id))) return [row];
     if (f.episodes) return [row, ...f.episodes.sort(byEpisode).flatMap(e => rows(e, true))];
-    return [row, el("tr", { className: inner ? "detail inner" : "detail" }, el("td", { colSpan: cols.length },
+    return [row, el("tr", { className: inner ? "detail inner" : "detail", "data-key": "detail:" + f.id }, el("td", { colSpan: cols.length },
       el("div", { className: "path" }, f.path),
       f.subtitles.length ? el("ul", {}, ...f.subtitles.map(s => subtitleItem(s, f))) : null,
       f.checked_at ? el("p", { className: "quiet" }, `${checkName(f.check_type)}, ${ago(f.checked_at)}.`) : null,
       isSample ? null : checkButtons(f.path, isWaiting(f.path) ? "Queued" : "")))];
   }
   $("table").className = { could_not_check: "failed", in_sync: "synced", extra_subtitles: "extra" }[tab] || "";
-  $("rows").replaceChildren(...shown.slice(0, limit).flatMap(f => rows(f, false)));
+  patch($("rows"), shown.slice(0, limit).flatMap(f => rows(f, false)));
   if (focused) document.querySelector(`[data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 
   $("table").hidden = !shown.length;
@@ -708,14 +821,14 @@ function renderHead() {
 
 function renderTabs() {
   const counts = libraryCounts();
-  $("tabs").replaceChildren(...TABS.filter(([key]) => !isSample || TAB_COLUMNS[key]).map(([key, label]) =>
+  patch($("tabs"), TABS.filter(([key]) => !isSample || TAB_COLUMNS[key]).map(([key, label]) =>
     el("button", { "aria-pressed": String(tab === key), onclick: () => {
       if (tab !== key) { $("find").value = ""; limit = PAGE; $("settings-note").textContent = ""; }
       tab = key;
       if (TAB_COLUMNS[key]) { sort = FIRST_SORT[key]; renderHead(); }
       renderTabs(); renderView();
       if (key === "browse" && !folder.entries) openFolder(folder.path);
-      if (LISTS[key]) loadList(key).then(() => tab === key && renderRows(), lostContact);
+      if (LISTS[key]) loadList(key).then(() => tab === key && keepPlace(renderRows), lostContact);
       $("tabs").querySelector("[aria-pressed=true]").focus();
     } }, !TAB_COLUMNS[key] ? label : `${label} (${count(counts[key])})`)));
 }
@@ -810,7 +923,7 @@ async function refreshNow() {
       if (!got.error) {
         const finished = got.last_checked !== data.last_checked;
         data.checking = got.checking; data.now = got.now;
-        renderNow();
+        keepPlace(renderNow);
         if (finished) await refresh();  // counts and lists changed too
       }
     } catch (e) { console.error(e); }  // refresh() reports lost contact
@@ -853,14 +966,15 @@ function render() {
     if (waiting) $("scan").append(el("a", { href: "/?sample=1" }, "See it with sample data"));
     return;
   }
-  data.files.forEach(f => f.worst = worst(f));
+  document.body.classList.toggle("compact", data.settings.compact);
   $("scan").textContent = scanLine();
   showAlert(alertText());
   renderProgress(); renderNow(); renderSearches(); renderView();
   if (!$("head").children.length) renderHead();
   const tabFocused = $("tabs").contains(document.activeElement);
   renderTabs();
-  if (tabFocused) $("tabs").querySelector("[aria-pressed=true]").focus();
+  // Without preventScroll, every refresh would scroll up to the tab that was clicked last.
+  if (tabFocused) $("tabs").querySelector("[aria-pressed=true]").focus({ preventScroll: true });
 }
 
 function lostContact(e) {
@@ -878,7 +992,7 @@ async function refresh() {
       if (tab === "browse") await refreshFolder();
       if (LISTS[tab]) await loadList(tab);
     }
-    render();
+    keepPlace(render);
   } catch (e) { lostContact(e); }
   schedule(data?.requested || data?.waiting?.length || replaceBusy() ? BUSY_MS : REFRESH_MS);
 }
@@ -896,11 +1010,12 @@ $("settings").addEventListener("change", async e => {
   note.textContent = "Saving.";
   try {
     const got = await getJson("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ default_check: e.target.value }) });
+      body: JSON.stringify({ default_check: document.querySelector("[name=default-check]:checked").value, compact: $("compact").checked }) });
     data.settings = got.settings;
-    note.textContent = `Saved. The normal scan now uses the ${checkName(got.settings.default_check).toLowerCase()}.`;
+    note.textContent = e.target.id === "compact" ? `Saved. Compact lists are ${got.settings.compact ? "on" : "off"}.`
+      : `Saved. The normal scan now uses the ${checkName(got.settings.default_check).toLowerCase()}.`;
   } catch (err) { note.textContent = err.message; }
-  renderView();
+  render();
 });
 $("library").addEventListener("change", e => { library = e.target.value; limit = PAGE; renderTabs(); renderRows(); });
 $("find").addEventListener("input", () => { limit = PAGE; if (data && !data.error) renderView(); });

@@ -105,12 +105,12 @@ def test_results(site):
     db.commit()
     db.close()
     status = site("/api/status")[1]
-    assert status["requested"] == 1 and {f["status"] for f in status["files"]} == {"needs_attention", "could_not_check"}
-    synced = site("/api/in-sync")[1]["files"]
-    assert len(synced) == sum(lib["counts"]["in_sync"] for lib in status["libraries"])
-    extra = site("/api/extra-subtitles")[1]["files"]
-    assert len(extra) == sum(lib["counts"]["extra_subtitles"] for lib in status["libraries"]) == 2
-    assert all(len(f["subtitles"]) > 1 for f in extra)
+    assert status["requested"] == 1 and "files" not in status
+    for kind in ("in_sync", "extra_subtitles", "needs_attention", "could_not_check"):
+        got = site("/api/files?status=" + kind)[1]
+        assert len(got["files"]) == sum(lib["counts"][kind] for lib in status["libraries"]) > 1
+        assert {f["status"] for f in got["files"]} == {kind} and got["last_checked"] == status["last_checked"]
+        assert kind != "extra_subtitles" or all(len(f["subtitles"]) > 1 for f in got["files"])
     assert browse(site, site.movies)[1]["results"]["One (2001)"] == {"counts": {"in_sync": 1}, "requested": 1}
     assert site("/api/browse")[1]["results"]["Films"]["counts"] == {"in_sync": 1}
 
@@ -209,16 +209,21 @@ def test_progress(site):
 
 def test_settings(site):
     chosen = site.root / "config" / "settings.json"
-    assert site("/api/status")[1]["settings"] == {"default_check": "full"}
-    assert site("/api/settings", {"default_check": "quick"}) == (200, {"settings": {"default_check": "quick"}})
-    assert json.loads(chosen.read_text()) == {"default_check": "quick"} and not list(chosen.parent.glob("*.tmp"))
-    assert site("/api/settings", {"default_check": "full"}, kind="text/plain")[0] == 415
+    start, picked = {"default_check": "full", "compact": False}, {"default_check": "quick", "compact": True}
+    assert site("/api/status")[1]["settings"] == start
+    assert site("/api/settings", picked) == (200, {"settings": picked})
+    assert json.loads(chosen.read_text()) == picked and not list(chosen.parent.glob("*.tmp"))
+    assert site("/api/settings", start, kind="text/plain")[0] == 415
     for bad in ("other", None, ["quick"], {}):
-        assert site("/api/settings", {"default_check": bad})[0] == 400
-    assert site("/api/status")[1]["settings"] == {"default_check": "quick"}
+        assert site("/api/settings", {**picked, "default_check": bad})[0] == 400
+    for bad in ("yes", None, 1, []):
+        assert site("/api/settings", {**picked, "compact": bad})[0] == 400
+    assert site("/api/status")[1]["settings"] == picked
+    chosen.write_text('{"default_check": "quick"}')             # saved before there were compact lists
+    assert site("/api/status")[1]["settings"] == {**picked, "compact": False}
     for broken in ("", "[]", '{"default_check": "x"}', '{"default_check": []}'):
         chosen.write_text(broken)
-        assert site("/api/status")[1]["settings"] == {"default_check": "full"}
+        assert site("/api/status")[1]["settings"] == start
 
 
 def test_both_kinds_of_check_can_be_asked_for(site):

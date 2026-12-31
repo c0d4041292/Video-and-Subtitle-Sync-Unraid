@@ -85,7 +85,7 @@ def files_with(db, col, statuses):
 
 
 def read_results(db):
-    """The scan row, counts per library and status, and the files with a problem."""
+    """The scan row, and counts per library and status. The lists of files are read apart, because they can be long."""
     col = start_reading(db)
     scan = db.execute(
         "SELECT state, started_at, finished_at, heartbeat_at, next_scan_at, message "
@@ -101,7 +101,6 @@ def read_results(db):
         **being_checked(db, col),
         "requested": db.execute(
             f"SELECT COUNT(*) FROM files WHERE {col['requested_at']} IS NOT NULL").fetchone()[0],
-        "files": files_with(db, col, ("needs_attention", "could_not_check")),
         **read_replacements(db),
     }
 
@@ -121,14 +120,15 @@ def read_progress(db):
     return being_checked(db, start_reading(db))
 
 
-def read_in_sync(db):
-    """Kept apart from the rest, because on a full library this is nearly every video."""
-    return {"files": files_with(db, start_reading(db), ("in_sync",))}
+def list_reader(status):
+    def read(db):
+        return {"files": files_with(db, start_reading(db), (status,)),
+                "last_checked": db.execute("SELECT MAX(checked_at) FROM files").fetchone()[0]}
+    return read
 
 
-def read_extra_subtitles(db):
-    """In sync, but with more than one English subtitle. Apart as well, because it can be long."""
-    return {"files": files_with(db, start_reading(db), ("extra_subtitles",))}
+# Made once, because load() keeps one recent answer for each of these.
+READ_LIST = {s: list_reader(s) for s in ("in_sync", "extra_subtitles", "needs_attention", "could_not_check")}
 
 
 def read_folder(db, folder):
@@ -161,6 +161,7 @@ def read_replacements(db):
     present = {r["name"] for r in db.execute("PRAGMA table_info(replacements)")}
     action, auto, now_path, seen, stamp = (c if c in present else d for c, d in (
         ("action", "'search'"), ("auto", "0"), ("now_path", "NULL"), ("seen", "NULL"), ("stamp", "NULL")))
+    series = "f.series" if any(r["name"] == "series" for r in db.execute("PRAGMA table_info(files)")) else "NULL"
     offers = {}
     for r in db.execute(f"SELECT r.path, r.sub_path, r.result, {action} AS action, {now_path} AS now_path, {seen} AS seen, "
                         f"{stamp} AS stamp, f.subs_signature FROM replacements r JOIN files f ON f.path = r.path "
@@ -181,7 +182,7 @@ def read_replacements(db):
     out["offers"] = {p: offer for p, (offer, _, current) in offers.items() if offer and current}
     out["replacements"] = [dict(r) for r in db.execute(
         f"SELECT r.path, r.sub_path, r.state, r.result, r.message, r.finished_at, {action} AS action, {auto} AS auto, "
-        "f.title FROM replacements r LEFT JOIN files f ON f.path = r.path WHERE r.state != 'done' "
+        f"f.title, {series} AS series FROM replacements r LEFT JOIN files f ON f.path = r.path WHERE r.state != 'done' "
         "OR r.finished_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day') ORDER BY r.id DESC")]
     if has_table(db, "auto_search"):
         r = db.execute("SELECT waiting, next_at FROM auto_search").fetchone()
@@ -300,7 +301,7 @@ def ask_for_check(body):
 
 
 def ask_for_settings(body):
-    media.change_settings(body["default_check"])
+    media.change_settings(body["default_check"], body["compact"])
     return {"settings": media.settings()}
 
 
@@ -318,7 +319,7 @@ def ask_for_replacement(body):
 
 
 ACTIONS = {"/api/check": (ask_for_check, ("path", "type")), "/api/replace": (ask_for_replacement, ("path", "sub_path", "action")),
-           "/api/settings": (ask_for_settings, ("default_check",))}
+           "/api/settings": (ask_for_settings, ("default_check", "compact"))}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -332,10 +333,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply_json(200, results_payload(read_results, use_sample))
         elif url.path == "/api/progress":
             self.reply_json(200, results_payload(read_progress, use_sample))
-        elif url.path == "/api/in-sync":
-            self.reply_json(200, results_payload(read_in_sync, use_sample))
-        elif url.path == "/api/extra-subtitles":
-            self.reply_json(200, results_payload(read_extra_subtitles, use_sample))
+        elif url.path == "/api/files" and query.get("status") in READ_LIST:
+            self.reply_json(200, results_payload(READ_LIST[query["status"]], use_sample))
         elif url.path == "/api/browse":
             self.reply_or_error(lambda: browse_payload(query.get("path", ""), query.get("results") == "1"))
         elif url.path == "/healthz":
