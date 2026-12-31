@@ -107,8 +107,8 @@ button, input, select { font: inherit; color: inherit; }
 #settings h2 { font-size: 24px; font-weight: 650; margin: 0 0 24px; }
 #settings #auto-searches { width: 96px; margin: 0; }
 #auto-small { font-size: 12.5px; line-height: 1.45; }
-#at-once, #settings #auto-searches { padding: 6px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; height: auto; }
-#at-once { width: auto; }
+#at-once, #scan-order, #settings #auto-searches { padding: 6px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; height: auto; }
+#at-once, #scan-order { width: auto; max-width: 100%; }
 #arr-address { padding: 6px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; user-select: all; overflow-wrap: anywhere; }
 #arr-state { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 #settings > p { margin-top: 18px; }
@@ -293,10 +293,33 @@ tr.episode > td:first-child { padding-left: 30px; }
       <p class="quiet">More than 1 helps only when the videos are on different disks. Several videos on the same hard drive can be slower and can make playback stutter. Each one also uses more processor.</p>
       <p class="quiet">A change applies within seconds. With a lower number, checks that are already running are finished first.</p>
     </fieldset>
+    <fieldset>
+      <legend>Order of the scan</legend>
+      <p><select id="scan-order" aria-label="Order of the scan" aria-describedby="order-note">
+        <option value="path">By folder and name</option>
+        <option value="added_new">Date added, newest first</option><option value="added_old">Date added, oldest first</option>
+        <option value="size_big">Size, biggest first</option><option value="size_small">Size, smallest first</option>
+        <option value="runtime_short">Runtime, shortest first</option><option value="runtime_long">Runtime, longest first</option></select></p>
+      <p class="quiet" id="order-note">A change applies to the scan that is running, from the next video on. Videos you ask for and new ones from Radarr and Sonarr still go first. Orders other than by folder jump between disks, so more of them stay awake.</p>
+      <p class="quiet" id="order-added">Date added is the earliest modified date this app has seen for the file. If Tdarr rewrote a file before this app first saw it, that is the date of the rewrite.</p>
+      <p class="quiet" id="order-runtime"></p>
+    </fieldset>
+    <fieldset id="order-set">
+      <legend>How subtitles that are out of sync get fixed</legend>
+      <label><input type="radio" name="fix-order" value="search_first"> <strong>Find another subtitle first</strong>
+        <span class="quiet">Bazarr looks for another one. If the result is still not in sync, the app syncs it.</span></label>
+      <label><input type="radio" name="fix-order" value="sync_first"> <strong>Sync first</strong>
+        <span class="quiet">The app syncs the subtitle you have. If that doesn't work, Bazarr looks for another one. A sync uses no downloads, so it doesn't count toward the number below. Subtitles that don't match the speech anywhere go straight to Bazarr.</span></label>
+    </fieldset>
+    <fieldset id="missing-set">
+      <legend>Videos without subtitles</legend>
+      <label><input type="checkbox" id="find-missing"> <strong>Find subtitles for videos that have none</strong>
+        <span class="quiet">Bazarr looks for an English subtitle for movies and episodes that don't have one, and the app then checks it. These searches come after the ones for subtitles that are out of sync, and count toward the number below. If nothing is found, the app tries again after 30 days.</span></label>
+    </fieldset>
     <fieldset id="auto-set">
       <legend>Automatic subtitle searches a day</legend>
       <p><input type="number" id="auto-searches" min="0" max="1000" step="1" inputmode="numeric" aria-label="Automatic subtitle searches a day" aria-describedby="auto-small"></p>
-      <p class="quiet">Bazarr looks for another subtitle for this many videos a day, out of those that need attention. If the result is still not in sync, the app syncs it. 0 turns this off, and the buttons keep working.</p>
+      <p class="quiet">Bazarr looks for a subtitle for this many videos a day. 0 turns off automatic searches and syncs, and the buttons keep working.</p>
       <p class="quiet" id="auto-small">OpenSubtitles.com allows 20 downloads a day with a free account and 1,000 with VIP. Up to 3 subtitles are tried for each video, so one video can use 3 downloads. That makes about 6 videos a day with a free account, or about 300 with VIP. Bazarr's own downloads count toward the same limit.</p>
       <p class="quiet" id="auto-off">Bazarr isn't connected yet. Run the install command again with --bazarr and Bazarr's port to use this.</p>
     </fieldset>
@@ -655,6 +678,8 @@ function busyWord(f) {
 }
 
 const FIXES = {
+  find: { label: "Find subtitle", yes: "Yes, look for one", busy: "Searching",
+    text: "Bazarr will look for an English subtitle for this video and download it if there is one. The app then checks it. This can use one download." },
   search: { label: "Find another subtitle", yes: "Yes, replace it", busy: "Searching",
     text: "Bazarr will delete this subtitle file, stop using that download, and look for another one. Up to three are tried. "
       + "A copy of this one is saved first, and it is put back if none is better. If the result is still not in sync, "
@@ -666,11 +691,16 @@ const FIXES = {
     text: "Bazarr will delete this subtitle file and stop using that download. It may then download a different one. "
       + "A copy is saved in the app's data folder." },
 };
+const NO_SUBTITLE = { source: "external", sub_path: "", none: true };
+const hasNone = f => f.status === "could_not_check" && ["no_subtitles", "no_english_subtitles"].includes(f.reason);
+/* The buttons for one subtitle, or for a video without any: replaceControl(NO_SUBTITLE, file). */
 function replaceControl(s, file) {
-  if (!data.can_replace || s.source !== "external" || s.forced || s.status === "in_sync" || !/\.srt$/i.test(s.sub_path || "")) return null;
+  if (!data.can_replace || s.source !== "external" || s.forced || s.status === "in_sync" || !s.none && !/\.srt$/i.test(s.sub_path || "")) return null;
   const active = running(file.path), waiting = data.replace_waiting.includes(file.path) || fixAsked.has(file.path), offer = data.offers?.[s.sub_path];
-  const kinds = ["search", ...(FIXES[offer] && offer !== "search" ? [offer] : [])];
-  const id = kind => `fix:${kind}:${s.sub_path}`;
+  const syncFirst = data.settings.fix_order === "sync_first";
+  const kinds = s.none ? ["find"] : ["search", ...(FIXES[offer] && offer !== "search" ? [offer] : [])];
+  if (syncFirst && offer === "sync") kinds.reverse();
+  const id = kind => `fix:${kind}:${s.sub_path || file.path}`;
   const show = to => { replacing = to; renderView(); };
   if (active || waiting) {
     const now = active && active.state !== "waiting" ? active.action || "search" : "";
@@ -693,7 +723,8 @@ function replaceControl(s, file) {
       schedule(BUSY_MS);
     } catch (err) { yes.disabled = false; showAlert(err.message); }
   });
-  return el("div", { className: "replace" }, el("p", {}, FIXES[chosen].text),
+  return el("div", { className: "replace" }, el("p", {}, FIXES[chosen].text
+    + (chosen === "sync" && syncFirst ? " If it can't be synced, Bazarr then looks for another subtitle." : "")),
     yes, " ", el("button", { className: "act", "data-id": id(chosen), onclick: () => show("") }, "Cancel"));
 }
 
@@ -706,7 +737,7 @@ function renderQueue() {
     data.requested || data.waiting.length ? "Checks you asked for are still waiting or running." : "",
     waiting ? `${plural(waiting, "subtitle task")} waiting.` : "",
     data.arrivals?.waiting ? `${plural(data.arrivals.waiting, "new video")} from Radarr or Sonarr will be checked after 10 minutes without changes.` : "",
-    auto?.waiting ? `${plural(auto.waiting, "more flagged subtitle")} will be searched for automatically.` + (auto.next_at ? ` Next one: ${localTime(auto.next_at)}.` : "") : "",
+    auto?.waiting ? `${plural(auto.waiting, "more video")} waiting for an automatic search.` + (auto.next_at ? ` Next one: ${localTime(auto.next_at)}.` : "") : "",
   ].filter(Boolean).join(" ");
   $("queue").hidden = !$("queue").textContent;
   const last = work.find(r => r.state === "done");
@@ -717,8 +748,8 @@ const fixTitle = r => r.title || r.path.split("/").at(-1);
 
 /* ---- History ---- */
 let log = { rows: null, more: false, version: "", error: "" };
-const DID = { search: "Subtitle search", sync: "Sync SRT", delete: "Delete SRT" };
-const ENDED = { replaced: "Replaced", kept: "Kept the old one", synced: "Synced", no_fix: "Could not be synced", deleted: "Deleted", failed: "Did not work" };
+const DID = { search: "Subtitle search", find: "Find subtitle", sync: "Sync SRT", delete: "Delete SRT" };
+const ENDED = { replaced: "Replaced", found: "Found one", none: "Found none", kept: "Kept the old one", synced: "Synced", no_fix: "Could not be synced", deleted: "Deleted", failed: "Did not work" };
 
 const logVersion = () => [$("log-kind").value, $("find").value.trim(), data.last_checked, data.replacements?.find(r => r.state === "done")?.id].join("\n");
 async function loadLog(add) {
@@ -739,7 +770,7 @@ async function loadLog(add) {
 function logRow(h) {
   const id = "log:" + h.id, isOpen = open.has(id), isCheck = h.action === "check";
   const title = h.title || h.path.split("/").at(-1), result = isCheck ? STATUS[h.result] || h.result : ENDED[h.result] || h.result || "";
-  const color = isCheck ? h.result : { replaced: "in_sync", synced: "in_sync", failed: "could_not_check", no_fix: "needs_attention" }[h.result] || "remaining";
+  const color = isCheck ? h.result : { replaced: "in_sync", found: "in_sync", synced: "in_sync", failed: "could_not_check", no_fix: "needs_attention" }[h.result] || "remaining";
   const row = el("tr", { className: "file", "data-key": id },
     el("td", { title }, el("button", { className: "name", "aria-expanded": String(isOpen), "data-id": id }, el("span", {}, title))),
     el("td", {}, isCheck ? checkName(h.check_type) : DID[h.action] || h.action, h.auto ? el("div", { className: "quiet why" }, "Automatic") : null,
@@ -871,9 +902,9 @@ function entryRow(entry) {
   if (isOpen) return [row, wide("detail", ...fileDetail(file))];
   const last = lastFix(entry.path), note = last && isRecent(last) ? fixNote(file) : null;
   if (data.settings.compact) return note ? [row, wide("fix", note)] : [row];
-  if (file.status !== "needs_attention") return note ? [row, wide("fix", note)] : [row];
+  if (file.status !== "needs_attention" && !hasNone(file)) return note ? [row, wide("fix", note)] : [row];
   // The buttons to fix it, without having to open the row first.
-  const fixes = file.subtitles.map(s => [s, replaceControl(s, file)]).filter(([, control]) => control);
+  const fixes = (hasNone(file) ? [NO_SUBTITLE] : file.subtitles).map(s => [s, replaceControl(s, file)]).filter(([, control]) => control);
   return fixes.length || note ? [row, wide("fix", ...fixes.flatMap(([s, control]) =>
     [fixes.length > 1 ? el("div", { className: "path" }, s.sub_path.split("/").at(-1)) : null, control]), note)] : [row];
 }
@@ -963,18 +994,34 @@ function renderView() {
   if (browsing) return renderFolder();
   if (history) return renderLog();
   for (const box of document.getElementsByName("default-check")) box.checked = box.value === data.settings.default_check;
+  $("find-missing").checked = data.settings.find_missing;
+  $("find-missing").disabled = !data.can_replace;
+  for (const box of document.getElementsByName("fix-order")) {
+    box.checked = box.value === data.settings.fix_order;
+    box.disabled = !data.can_replace;
+  }
   for (const box of document.getElementsByName("theme")) box.checked = box.value === data.settings.theme;
   $("compact").checked = data.settings.compact;
   $("at-once").value = String(data.settings.videos_at_once);
+  renderOrder();
   if (document.activeElement !== $("auto-searches")) $("auto-searches").value = String(data.settings.auto_searches);
   $("auto-searches").disabled = !data.can_replace;
   $("auto-off").hidden = data.can_replace;
   renderArr();
 }
 
+function renderOrder() {
+  const order = data.settings.scan_order, { waiting, known } = data.runtimes, n = x => x.toLocaleString("en-US");
+  $("scan-order").value = order;
+  $("order-added").hidden = !order.startsWith("added");
+  $("order-runtime").hidden = !order.startsWith("runtime");
+  $("order-runtime").textContent = "The app first reads the start of every waiting video to learn its runtime, which wakes all disks for a while. Until that is done, videos with a known runtime go first."
+    + (known < waiting ? ` Runtimes known: ${n(known)} of ${n(waiting)}.` : " All runtimes are known.");
+}
+
 function fileDetail(f) {
   return [el("div", { className: "path" }, f.path),
-    f.subtitles.length ? el("ul", {}, ...f.subtitles.map(s => subtitleItem(s, f))) : null, fixNote(f),
+    f.subtitles.length ? el("ul", {}, ...f.subtitles.map(s => subtitleItem(s, f))) : null, hasNone(f) ? replaceControl(NO_SUBTITLE, f) : null, fixNote(f),
     f.checked_at ? el("p", { className: "quiet" }, fullBecause(f) ? `${checkText(f)}. Checked ${ago(f.checked_at)}.` : `${checkName(f.check_type)}, ${ago(f.checked_at)}.`) : null].filter(Boolean);
 }
 
@@ -1269,16 +1316,20 @@ document.addEventListener("keydown", e => {
 });
 $("settings").addEventListener("change", async e => {
   const note = $("settings-note"), box = e.target;
-  const [name, value] = { "default-check": ["default_check", box.value], theme: ["theme", box.value] }[box.name]
-    || { compact: ["compact", box.checked], "at-once": ["videos_at_once", Number(box.value)], "auto-searches": ["auto_searches", Number(box.value)] }[box.id];
+  const [name, value] = { "default-check": ["default_check", box.value], theme: ["theme", box.value], "fix-order": ["fix_order", box.value] }[box.name]
+    || { compact: ["compact", box.checked], "find-missing": ["find_missing", box.checked], "at-once": ["videos_at_once", Number(box.value)], "scan-order": ["scan_order", box.value], "auto-searches": ["auto_searches", Number(box.value)] }[box.id];
   if (box.value === "" || !box.checkValidity()) { note.textContent = "Choose a whole number from 0 to 1,000."; return; }
   note.textContent = "Saving.";
   try {
     const got = await getJson("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, value }) });
     data.settings = got.settings;
     note.textContent = { default_check: `Saved. The normal scan now uses the ${checkName(value).toLowerCase()}.`, theme: "Saved.",
+      find_missing: !value ? "Saved. Videos without subtitles are left alone."
+        : data.settings.auto_searches ? "Saved. Bazarr will look for subtitles for videos that have none." : "Saved. It starts once the number of automatic searches a day is above 0.",
+      fix_order: `Saved. ${value === "sync_first" ? "Syncing" : "Finding another subtitle"} now comes first.`,
       compact: `Saved. Compact lists are ${value ? "on" : "off"}.`, videos_at_once: `Saved. ${value === 1 ? "One video is" : `Up to ${value} videos are`} checked at a time.`,
-      auto_searches: value ? `Saved. Up to ${value.toLocaleString("en-US")} ${value === 1 ? "video is" : "videos are"} searched for automatically each day.` : "Saved. Automatic searches are off." }[name];
+      scan_order: "Saved. The scan follows this order from the next video on.",
+      auto_searches: value ? `Saved. Up to ${value.toLocaleString("en-US")} ${value === 1 ? "video is" : "videos are"} searched for automatically each day.` : "Saved. Automatic searches and syncs are off." }[name];
   } catch (err) { note.textContent = err.message; }
   render();
 });

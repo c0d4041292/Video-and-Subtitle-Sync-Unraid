@@ -396,6 +396,156 @@ def test_automatic_searches_from_the_settings_page(film, monkeypatch):
         assert replace.auto_searches() == want
 
 
+FITS_NOWHERE = srt(subtitles([(a * 0.7 + 7 * np.sin(a), a * 0.7 + 7 * np.sin(a) + 2) for a, _ in LINES[5:]], 1))
+
+
+@pytest.fixture
+def sync_first(film, monkeypatch):
+    with open(os.path.join(replace.config.CONFIG_DIR, "settings.json"), "w") as f:
+        json.dump({"fix_order": "sync_first"}, f)
+    monkeypatch.setattr(replace.config, "AUTO_SEARCHES", 1)
+    film.start([])
+    # One search has been done already, so today's limit is reached.
+    film.store.db.execute("INSERT INTO replacements (path,sub_path,state,result,requested_at,action,auto) "
+                          "VALUES ('x','x','done','kept',?,'search',1)", (replace.now(),))
+
+    def next_one():
+        film.worker.automatic()
+        r = film.store.replacement("waiting")
+        return r and r["action"]
+    return next_one
+
+
+def test_sync_first_needs_no_search(film, sync_first):
+    assert sync_first() == "sync"
+    film.worker.one(film.store.replacement("waiting"))
+    assert film.last()["result"] == "synced" and film.store.replacement("waiting") is None
+    assert len(film.store.recent_auto("2020")) == 1                   # not counted as a search
+
+
+def test_search_follows_a_sync_that_did_not_work(film, sync_first):
+    film.sub.write_text(FITS_NOWHERE)
+    assert sync_first() == "sync"
+    film.worker.one(film.store.replacement("waiting"))
+    assert film.last()["result"] == "no_fix"
+    assert sync_first() is None                                       # the limit counts for searches
+    film.store.db.execute("UPDATE replacements SET requested_at='2020-01-01T00:00:00Z'")
+    assert sync_first() == "search"
+    film.worker.one(film.store.replacement("waiting"))
+    assert film.last()["result"] == "kept" and sync_first() is None   # and that was all
+
+
+def test_subtitle_that_fits_nowhere_goes_straight_to_bazarr(film, sync_first):
+    film.store.db.execute("UPDATE subtitles SET reason='no_match'")
+    assert sync_first() is None
+    film.store.db.execute("UPDATE replacements SET requested_at='2020-01-01T00:00:00Z'")
+    assert sync_first() == "search"
+
+
+def test_sync_button_goes_on_to_a_search_if_syncs_come_first(film, sync_first):
+    film.sub.write_text(FITS_NOWHERE)
+    film.worker.one(film.press("sync"))
+    r = film.store.replacement("waiting")
+    assert film.last()["result"] == "no_fix" and r["action"] == "search"
+    film.worker.one(r)
+    assert film.last()["result"] == "kept" and film.store.replacement("waiting") is None
+
+
+def test_sync_first_and_pauses(film, sync_first, monkeypatch):
+    film.worker.trouble(True)                                         # sites that refuse do not matter for a sync
+    assert sync_first() == "sync"
+    film.store.db.execute("DELETE FROM replacements WHERE state='waiting'")
+    film.worker.trouble()
+    assert sync_first() is None
+    film.worker.sync_after = 0
+    monkeypatch.setattr(replace.config, "AUTO_SEARCHES", 0)
+    assert sync_first() is None                                       # 0 means that nothing runs by itself
+
+
+def test_subtitles_searched_for_earlier_are_synced_too(film, sync_first):
+    film.store.db.execute("INSERT INTO replacements (path,sub_path,state,result,requested_at,finished_at,action,auto,seen) "
+                          "VALUES (?,?,'done','kept',?,?,'search',0,?)",
+                          (film.video, str(film.sub), replace.now(), replace.now(), json.dumps([replace.timing(str(film.sub))])))
+    assert sync_first() == "sync"
+
+
+@pytest.fixture
+def bare(film, monkeypatch):
+    """The film without a subtitle, and with the option on."""
+    film.sub.unlink()
+    with open(os.path.join(replace.config.CONFIG_DIR, "settings.json"), "w") as f:
+        json.dump({"find_missing": True}, f)
+    monkeypatch.setattr(replace.config, "AUTO_SEARCHES", 300)
+    film.store.db.execute("DELETE FROM subtitles")
+    film.store.db.execute("UPDATE files SET status='could_not_check', reason='no_subtitles', subs_signature=?", (look(film.video)[3],))
+
+    def next_one():
+        film.store.db.execute("UPDATE replacements SET requested_at='2020-01-01T00:00:00Z' WHERE state='done'")
+        film.worker.automatic()
+        r = film.store.replacement("waiting")
+        return r and r["action"]
+    return next_one
+
+
+def test_find_for_a_video_without_subtitles(film, bare):
+    stand = film.start([("a", text(2))], known=False)
+    assert bare() == "find"
+    film.worker.one(film.store.replacement("waiting"))
+    r = film.last()
+    assert r["result"] == "found" and r["now_path"] == str(film.sub) and film.sub.exists() and "PATCH movies/subtitles" in stand.log
+    assert film.checked == [film.video] and film.store.replacement("waiting") is None and not film.heard
+    assert len(film.store.recent_auto("2019")) == 1                   # counts toward the daily number
+
+
+def test_nothing_to_find(film, bare):
+    film.start([], known=False)
+    assert bare() == "find"
+    film.worker.one(film.store.replacement("waiting"))
+    assert film.last()["result"] == "none" and film.checked == [] and bare() is None
+    film.store.db.execute("UPDATE replacements SET finished_at='2020-01-01T00:00:00Z'")
+    assert bare() == "find"                                           # again after a month
+
+
+def test_find_is_off_unless_chosen_and_the_button_still_works(film, bare):
+    film.start([("a", text(2))], known=False)
+    os.unlink(os.path.join(replace.config.CONFIG_DIR, "settings.json"))
+    assert bare() is None
+    assert not film.store.add_replacement(film.video, str(film.sub), "find")
+    os.makedirs(replace.FOLDER, exist_ok=True)
+    with open(os.path.join(replace.FOLDER, "a.json"), "w") as f:
+        json.dump(dict(path=film.video, sub_path="", action="find"), f)
+    film.worker.take_in()
+    film.worker.one(film.store.replacement("waiting"))
+    assert film.last()["result"] == "found" and film.last()["auto"] == 0
+
+
+def test_find_when_bazarr_cannot(film, bare):
+    stand = film.start([])
+    stand.copies = 0
+    assert bare() == "find"
+    film.worker.one(film.store.replacement("waiting"))
+    assert film.last()["result"] == "failed" and film.worker.troubles == 0 and bare() is None
+    film.store.db.execute("DELETE FROM replacements")
+    stand.down.add("GET movies")
+    assert bare() == "find"
+    film.worker.one(film.store.replacement("waiting"))
+    assert film.last()["result"] == "failed" and film.worker.troubles == 1
+    film.worker.auto_after = 0
+    assert bare() == "find"                                           # trouble with Bazarr is tried again soon
+
+
+def test_out_of_sync_goes_before_missing(film, bare):
+    film.start([])
+    film.sub.write_text(text(1, offset=4))
+    other = film.video.replace("Film (2001).mkv", "Other.mkv")
+    film.store.db.execute("UPDATE files SET path=?", (other,))
+    film.store.add({film.video: (dict(title="Film", kind="movie", library="Movies", series=None, season=None, episode=None,
+                                      episode_end=None), *look(film.video)[1:])})
+    film.store.finish(film.store.take(True)["id"], dict(duration_s=1, status="needs_attention", reason="offset", message="x"),
+                      [dict(source="external", sub_path=str(film.sub), forced=0, status="needs_attention")])
+    assert bare() == "search" and film.store.db.execute("SELECT waiting FROM auto_search").fetchone()[0] == 1
+
+
 def test_pause_doubles_until_a_search_works(film, monkeypatch):
     stand = film.start([])
     up = os.environ["BAZARR_URL"]

@@ -45,7 +45,11 @@ NAME = ["title", *NEW_COLUMNS]
 STATE_COLUMNS = {"requested_at": "TEXT", "english_subtitles": "INTEGER", "rules": "INTEGER",
                  "check_started_at": "TEXT", "progress": "REAL", "progress_at": "TEXT",
                  "check_type": "TEXT", "requested_type": "TEXT", "full_reason": "TEXT",
-                 "compared": "REAL"}
+                 "compared": "REAL", "added": "REAL"}
+# added is the earliest modified time seen for a path: Tdarr and the like write a file again, and its own time moves on.
+# duration_s of a video that waits is what the start of the file says, 0 if that could not be read, NULL if not looked at.
+ORDERS = {"path": "path", "added_new": "added DESC", "added_old": "added", "size_big": "size_bytes DESC", "size_small": "size_bytes",
+          "runtime_short": "nullif(duration_s, 0) IS NULL, duration_s", "runtime_long": "coalesce(duration_s, 0) DESC"}
 NO_PROGRESS = "check_started_at=NULL,progress=NULL,progress_at=NULL,compared=NULL"
 RULES = 5                                 # version of the checking rules, kept with each result
 # Which results each version may improve. They are checked again if they were made before it.
@@ -59,6 +63,7 @@ ACTION_COLUMNS = {"action": "TEXT NOT NULL DEFAULT 'search'", "auto": "INTEGER N
 SUBTITLE_COLUMNS = {"jump_at_s": "REAL"}
 
 
+NONE = ("no_subtitles", "no_english_subtitles")          # reasons that a subtitle could be found for
 MAX_REPLACEMENTS = 10                     # waiting at once
 
 
@@ -98,6 +103,7 @@ class Store:
                         self.db.execute(f"ALTER TABLE {table} ADD COLUMN {c} {kind}")
             self.db.execute(f"UPDATE files SET {NO_PROGRESS}")
             self.db.execute("UPDATE files SET status='pending' WHERE status='checking'")
+            self.db.execute("UPDATE files SET added=mtime WHERE added IS NULL")
             self._convert()
             self._start_log()
 
@@ -147,17 +153,17 @@ class Store:
             for p, (name, size, mtime, sig) in found.items():
                 r, names = old.get(p), [name[c] for c in NAME]
                 if r is None:
-                    self.db.execute(f"INSERT INTO files (path,size_bytes,mtime,subs_signature,status,{','.join(NAME)}) "
-                                    f"VALUES (?,?,?,?,'pending'{',?' * len(NAME)})", (p, size, mtime, sig, *names))
+                    self.db.execute(f"INSERT INTO files (path,size_bytes,mtime,added,subs_signature,status,{','.join(NAME)}) "
+                                    f"VALUES (?,?,?,?,?,'pending'{',?' * len(NAME)})", (p, size, mtime, mtime, sig, *names))
                     continue
                 if [r[c] for c in NAME] != names:
                     self.db.execute(f"UPDATE files SET {','.join(c + '=?' for c in NAME)} WHERE id=?", (*names, r["id"]))
                 again = any(r["reason"] in reasons and (r["rules"] or 0) < v for v, reasons in CHANGED.items())
                 if again or (r["size_bytes"], r["mtime"], r["subs_signature"]) != (size, mtime, sig):
                     # Results to improve go first, so that they are not missing from the lists for long.
-                    self.db.execute("UPDATE files SET size_bytes=?,mtime=?,subs_signature=?,status='pending',"
+                    self.db.execute("UPDATE files SET size_bytes=?,mtime=?,added=min(added, ?),subs_signature=?,status='pending',"
                                     "reason=NULL,message=NULL,requested_at=coalesce(requested_at, ?) WHERE id=?",
-                                    (size, mtime, sig, now() if again and r["status"] != "pending" else None, r["id"]))
+                                    (size, mtime, mtime, sig, now() if again and r["status"] != "pending" else None, r["id"]))
 
     def drop(self, gone):
         """gone(row) decides which rows no longer belong in the results."""
@@ -184,13 +190,13 @@ class Store:
                                 (problem, self.noted, problem is not None))
             self.noted = problem
 
-    def take(self, scanning, default="full"):
-        """The next file to check: requested ones first, then, during a scan, the rest in order.
+    def take(self, scanning, default="full", order="path"):
+        """The next file to check: requested ones first, then, during a scan, the rest in this order.
 
         Its check_type is the kind asked for, or the default."""
         with self.lock, self.db:
             r = self.db.execute("SELECT id, path FROM files WHERE status='pending' AND (requested_at IS NOT NULL OR ?) "
-                                "ORDER BY requested_at IS NULL, requested_at, path LIMIT 1", (scanning,)).fetchone()
+                                f"ORDER BY requested_at IS NULL, requested_at, {ORDERS[order]}, path LIMIT 1", (scanning,)).fetchone()
             if r:
                 self.db.execute("UPDATE files SET status='checking',check_started_at=?,progress=NULL,progress_at=NULL,compared=NULL,"
                                 "full_reason=NULL,check_type=coalesce(requested_type, ?),requested_type=NULL WHERE id=?",
@@ -203,6 +209,14 @@ class Store:
             self.db.execute("UPDATE files SET duration_s=?,progress=?,progress_at=?,check_type=?,compared=?,"
                             "full_reason=coalesce(?, full_reason) WHERE id=? AND status='checking'",
                             (duration, fraction, now(), kind, compared, why, fid))
+
+    def without_runtime(self):
+        with self.lock:
+            return [r["path"] for r in self.db.execute("SELECT path FROM files WHERE status='pending' AND duration_s IS NULL ORDER BY path")]
+
+    def set_runtimes(self, found):
+        with self.lock, self.db:
+            self.db.executemany("UPDATE files SET duration_s=? WHERE path=? AND status='pending'", [(t, p) for p, t in found.items()])
 
     def requested(self):
         with self.lock:
@@ -318,11 +332,15 @@ class Store:
             return True
 
     def add_replacement(self, path, sub_path, action="search", auto=False):
-        """Work on a subtitle. Ignored if some is under way for this video, or the subtitle is not in the results."""
+        """Work on a subtitle. Ignored if some is under way for this video, or the subtitle is not in the results.
+        'find' is for videos without one; its sub_path is empty."""
         with self.lock, self.db:
             active = [r["path"] for r in self.db.execute("SELECT path FROM replacements WHERE state!='done'")]
             known = self.db.execute("SELECT 1 FROM subtitles s JOIN files f ON f.id=s.file_id WHERE f.path=? AND "
                                     "s.sub_path=? AND NOT s.forced", (path, sub_path)).fetchone()
+            if action == "find":
+                known = not sub_path and self.db.execute("SELECT 1 FROM files WHERE path=? AND status='could_not_check' AND "
+                                                         "reason IN (?,?)", (path, *NONE)).fetchone()
             if not known or path in active or len(active) >= MAX_REPLACEMENTS:
                 return False
             self.db.execute("INSERT INTO replacements (path,sub_path,state,requested_at,action,auto) VALUES (?,?,'waiting',?,?,?)",
@@ -334,20 +352,21 @@ class Store:
         with self.lock:
             return self.db.execute("SELECT * FROM replacements WHERE state=? ORDER BY id LIMIT 1", (state,)).fetchone()
 
-    def update_replacement(self, rid, then_sync=None, **kw):
-        """then_sync: a subtitle of the same video to sync next. Added in the same step, so that a restart cannot lose it."""
+    def update_replacement(self, rid, then=None, **kw):
+        """then: (action, subtitle of the same video) to do next. Added in the same step, so that a restart cannot lose it."""
         if kw.get("state") == "done":
             kw["finished_at"] = now()
         with self.lock, self.db:
-            if then_sync:
+            if then:
                 self.db.execute("INSERT INTO replacements (path,sub_path,state,requested_at,action,auto) "
-                                "SELECT path,?,'waiting',?,'sync',1 FROM replacements WHERE id=?", (then_sync, now(), rid))
+                                "SELECT path,?,'waiting',?,?,1 FROM replacements WHERE id=?", (then[1], now(), then[0], rid))
             self.db.execute(f"UPDATE replacements SET {','.join(k + '=:' + k for k in kw)} WHERE id=:id", {**kw, "id": rid})
 
-    def unsyncable(self, path):
-        """The timing of subtitles that could not be synced with this video before."""
+    def tried(self, path, action):
+        """The timing of subtitles that were searched for ('search'), or could not be synced ('sync'), with this video."""
         with self.lock:
-            return {t for r in self.db.execute("SELECT seen FROM replacements WHERE path=? AND result='no_fix'", (path,))
+            return {t for r in self.db.execute("SELECT seen FROM replacements WHERE path=? AND action=? AND "
+                                               "(action='search' OR result='no_fix')", (path, action))
                     for t in json.loads(r["seen"] or "[]")}
 
     def undo(self, rid):
@@ -362,13 +381,24 @@ class Store:
                                      "FROM replacements"):
                 done.setdefault(r["path"], []).append(r)
             return [(r, done.get(r["path"], [])) for r in self.db.execute(
-                "SELECT f.path, f.subs_signature, s.sub_path FROM subtitles s JOIN files f ON f.id=s.file_id "
+                "SELECT f.path, f.subs_signature, s.sub_path, s.reason FROM subtitles s JOIN files f ON f.id=s.file_id "
                 "WHERE f.status='needs_attention' AND s.status='needs_attention' AND s.source='external' AND NOT s.forced "
                 "AND lower(s.sub_path) LIKE '%.srt' ORDER BY f.checked_at, s.id")]
 
+    def without_subtitles(self):
+        """Videos that have none in English, with the earlier work on each. Those that were never searched for first."""
+        with self.lock:
+            done = {}
+            for r in self.db.execute("SELECT path, state, seen, action, result, auto, finished_at FROM replacements"):
+                done.setdefault(r["path"], []).append(r)
+            found = [(r, done.get(r["path"], [])) for r in self.db.execute(
+                "SELECT path, '' AS sub_path FROM files WHERE status='could_not_check' AND reason IN (?,?) "
+                "ORDER BY checked_at, id", NONE)]
+            return sorted(found, key=lambda x: max((b["finished_at"] or "" for b in x[1] if b["action"] == "find"), default=""))
+
     def recent_auto(self, since):
         with self.lock:
-            return [r[0] for r in self.db.execute("SELECT requested_at FROM replacements WHERE auto AND action='search' AND "
+            return [r[0] for r in self.db.execute("SELECT requested_at FROM replacements WHERE auto AND action IN ('search','find') AND "
                                                   "requested_at>? "
                                                   "ORDER BY requested_at", (since,))]
 

@@ -15,12 +15,12 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import timedelta
 
-from . import bazarr, config
+from . import bazarr, config, media
 from .arrivals import Arrivals
 from .check import check, externals, signature
 from .names import describe
 from .replace import Replacer
-from .store import Store, known_paths, now
+from .store import ORDERS, Store, known_paths, now
 
 log = logging.getLogger("subsync")
 VIDEO = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".wmv", ".webm"}
@@ -148,6 +148,31 @@ def at_once():
     return min(n, config.MAX_WORKERS) if type(n) is int and n >= 1 else config.WORKERS
 
 
+def scan_order():
+    chosen = config.setting("scan_order")
+    return chosen if isinstance(chosen, str) and chosen in ORDERS else "path"
+
+
+def runtimes(store, missing):
+    """For the orders by runtime: look up those of waiting videos, folder by folder, from the start of each file.
+
+    missing: videos that were not there, so that they are not tried over and over. Videos are checked meanwhile."""
+    got, saved = {}, time.time()
+    for p in store.without_runtime() if scan_order().startswith("runtime") else ():
+        if stop.is_set() or not scan_order().startswith("runtime"):
+            break
+        if p in missing:
+            continue
+        try:
+            got[p] = media.runtime(p)
+        except OSError:
+            missing.add(p)
+        if time.time() - saved > 5:
+            store.set_runtimes(got)
+            got, saved = {}, time.time()
+    store.set_runtimes(got)
+
+
 def one(store, fid, path, kind="full"):
     t = time.time()
     try:
@@ -177,7 +202,7 @@ def work(store, scanning):
     running = set()
     with ThreadPoolExecutor(config.MAX_WORKERS) as ex:
         while True:
-            while len(running) < at_once() and not stop.is_set() and (r := store.take(scanning, default_check())):
+            while len(running) < at_once() and not stop.is_set() and (r := store.take(scanning, default_check(), scan_order())):
                 running.add(ex.submit(one, store, r["id"], r["path"], r["check_type"]))
             if not running:
                 return
@@ -295,6 +320,15 @@ def main():
     threading.Thread(target=watch, daemon=True).start()
     threading.Thread(target=Replacer(store, stop, root_of, lambda p: accept(store, p), look).run, daemon=True).start()
     threading.Thread(target=Arrivals(store, stop, root_of, look, lambda p: accept(store, p), is_video).run, daemon=True).start()
+
+    def lengths():
+        missing = set()
+        while not stop.wait(5):
+            try:
+                runtimes(store, missing)
+            except Exception:
+                log.exception("Could not look up runtimes")
+    threading.Thread(target=lengths, daemon=True).start()
 
     def loop():
         while not stop.is_set():

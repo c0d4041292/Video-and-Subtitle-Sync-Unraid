@@ -131,6 +131,16 @@ class Bazarr:
                     return {k: s[k] for k in ("path", "code2", "forced", "hi")}
         return None
 
+    def missing(self, item):
+        """What to search for if a video has no English subtitle: the kind that Bazarr is missing, or else a normal one."""
+        kind, ids = item["kind"], item["ids"]
+        params = [("radarrid[]", ids["radarrid"])] if kind == "movies" else [("episodeid[]", ids["episodeid"])]
+        for found in self.call("GET", kind, params)["data"]:
+            for s in found.get("missing_subtitles") or []:
+                if s["code2"] == "en" and not s["forced"]:
+                    return {k: s[k] for k in ("code2", "forced", "hi")}
+        return {"code2": "en", "forced": False, "hi": False}
+
     def source(self, item, sub):
         """Where Bazarr got this subtitle, or None if it was put there in another way or is rejected already."""
         which = {k: v for k, v in item["ids"].items() if k != "seriesid"}
