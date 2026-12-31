@@ -28,7 +28,8 @@ STATUSES = ("pending", "checking", "in_sync", "needs_attention", "could_not_chec
 
 # Added to version 1 later on, with what to assume when an older results file lacks them.
 ADDED_COLUMNS = {"kind": "'movie'", "series": "NULL", "season": "NULL", "episode": "NULL",
-                 "episode_end": "NULL", "library": "'Movies'", "requested_at": "NULL"}
+                 "episode_end": "NULL", "library": "'Movies'", "requested_at": "NULL",
+                 "check_started_at": "NULL", "progress": "NULL", "progress_at": "NULL"}
 
 
 class ResultsError(Exception):
@@ -96,14 +97,27 @@ def read_results(db):
     return {
         "scan": dict(scan) if scan else None,
         "libraries": [{"name": name, "counts": c} for name, c in libraries.items()],
-        "checking": [r["title"] for r in db.execute(
-            "SELECT title FROM files WHERE status = 'checking' ORDER BY title LIMIT 10")],
+        **being_checked(db, col),
         "requested": db.execute(
             f"SELECT COUNT(*) FROM files WHERE {col['requested_at']} IS NOT NULL").fetchone()[0],
-        "last_checked": db.execute("SELECT MAX(checked_at) FROM files").fetchone()[0],
         "files": files_with(db, col, ("needs_attention", "could_not_check")),
         "replacements": read_replacements(db),
     }
+
+
+def being_checked(db, col):
+    return {
+        "checking": [dict(r) for r in db.execute(
+            f"SELECT id, title, duration_s, {col['check_started_at']} AS started_at, "
+            f"{col['progress']} AS progress, {col['progress_at']} AS progress_at "
+            "FROM files WHERE status = 'checking' ORDER BY id")],
+        "last_checked": db.execute("SELECT MAX(checked_at) FROM files").fetchone()[0],
+    }
+
+
+def read_progress(db):
+    """Only what moves during a check. The page asks for this every few seconds."""
+    return being_checked(db, start_reading(db))
 
 
 def read_in_sync(db):
@@ -271,6 +285,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, "text/html; charset=utf-8", (HERE / "index.html").read_bytes())
         elif url.path == "/api/status":
             self.reply_json(200, results_payload(read_results, use_sample))
+        elif url.path == "/api/progress":
+            self.reply_json(200, results_payload(read_progress, use_sample))
         elif url.path == "/api/in-sync":
             self.reply_json(200, results_payload(read_in_sync, use_sample))
         elif url.path == "/api/browse":
