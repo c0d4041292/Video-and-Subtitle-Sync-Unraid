@@ -6,11 +6,13 @@ leaving a small file in the data folder, as described in the results format; the
 import json
 import os
 import threading
+import time
 import uuid
 
 CONFIG_DIR = os.environ.get("CONFIG_DIR", "/config")
 MAX_WAITING = 100
 MAX_REPLACING = 10
+CHECK_TYPES = ("full", "quick")
 
 # The same rules as the checker, so that nothing is offered that it would ignore (tests compare them).
 VIDEO = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".wmv", ".webm"}
@@ -101,34 +103,57 @@ def left(kind):
     return out
 
 
-def leave(kind, request):
-    folder = os.path.join(CONFIG_DIR, kind)
+def save(target, content):
+    """Write a small JSON file in one step, so that the checker never reads half of one."""
+    draft = os.path.join(os.path.dirname(target), uuid.uuid4().hex + ".tmp")
     try:
-        os.makedirs(folder, exist_ok=True)
-        target = os.path.join(folder, uuid.uuid4().hex)
-        with open(target + ".tmp", "x", encoding="utf-8") as f:
-            json.dump(request, f)
-        os.rename(target + ".tmp", target + ".json")
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(draft, "x", encoding="utf-8") as f:
+            json.dump(content, f)
+        os.replace(draft, target)
     except OSError as e:
-        raise BrowseError(500, f"The request could not be saved ({e.strerror}).")
+        raise BrowseError(500, f"That could not be saved ({e.strerror}).")
+
+
+def leave(kind, request):
+    # The time comes first in the name, so that the checker can take them in order.
+    save(os.path.join(CONFIG_DIR, kind, f"{time.time_ns()}-{uuid.uuid4().hex[:8]}.json"), request)
 
 
 def waiting():
     return [d["path"] for d in left("requests")]
 
 
-def request_check(path):
+def settings():
+    """What the person chose on the page. Anything missing or unreadable falls back to the default."""
+    try:
+        with open(os.path.join(CONFIG_DIR, "settings.json"), encoding="utf-8") as f:
+            chosen = json.load(f).get("default_check")
+    except (OSError, ValueError, AttributeError):
+        chosen = None
+    return {"default_check": chosen if chosen in CHECK_TYPES else CHECK_TYPES[0]}
+
+
+def change_settings(default_check):
+    if default_check not in CHECK_TYPES:
+        raise BrowseError(400, "That is not a kind of check.")
+    save(os.path.join(CONFIG_DIR, "settings.json"), {"default_check": default_check})
+
+
+def request_check(path, check_type):
     if not isinstance(path, str) or not path:
         raise BrowseError(400, "No file or folder was given.")
+    if check_type not in CHECK_TYPES:
+        raise BrowseError(400, "That is not a kind of check.")
     allowed(path)
     if not os.path.isdir(path) and not (is_video(os.path.basename(path)) and os.path.isfile(path)):
         raise BrowseError(404, "That file or folder is no longer there.")
-    queue = waiting()
-    if path in queue:
+    queue = left("requests")
+    if any(d["path"] == path and d.get("type") == check_type for d in queue):
         return
     if len(queue) >= MAX_WAITING:
         raise BrowseError(429, "Too many checks are already waiting. Try again once some have started.")
-    leave("requests", {"path": path})
+    leave("requests", {"path": path, "type": check_type})
 
 
 # ---- Having Bazarr find another subtitle ----

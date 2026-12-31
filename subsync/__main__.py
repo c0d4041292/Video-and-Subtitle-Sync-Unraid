@@ -120,12 +120,33 @@ def picker(root, done):
             yield random.choice(videos)
 
 
-def one(store, fid, path):
+def reporter(store, fid):
+    last = 0.0
+
+    def report(duration, fraction, kind):
+        nonlocal last
+        # Often enough to see it move, seldom enough not to keep the disk busy. The first and last always count.
+        if time.time() - last >= 2 or fraction in (None, 1.0):
+            last = time.time()
+            store.progress(fid, duration, fraction, kind)
+    return report
+
+
+def default_check():
+    """'quick' or 'full', as chosen on the settings page. Read for each video, so a change needs no restart."""
+    try:
+        with open(os.path.join(config.CONFIG_DIR, "settings.json"), encoding="utf-8") as f:
+            return "quick" if json.load(f)["default_check"] == "quick" else "full"
+    except (OSError, ValueError, KeyError, TypeError):
+        return "full"
+
+
+def one(store, fid, path, kind="full"):
     t = time.time()
     try:
         folder = os.path.dirname(path)
         alone = sum(is_video(n) for n in os.listdir(folder)) == 1
-        cols, rows = check(path, externals(path, alone))
+        cols, rows = check(path, externals(path, alone), reporter(store, fid), kind == "quick")
     except Exception as e:                        # one bad file must not end the scan
         if stop.is_set():
             return                                # shutting down; it stays unfinished and is retried
@@ -133,14 +154,15 @@ def one(store, fid, path):
         cols, rows = dict(duration_s=None, status="could_not_check", reason="read_error",
                           message=f"The file could not be read: {str(e)[:200]}"), []
     store.finish(fid, cols, rows)
-    log.info("%s: %s %s (%.0f s)", os.path.basename(path), cols["status"], cols["message"] or "", time.time() - t)
+    log.info("%s: %s %s (%s, %.0f s)", os.path.basename(path), cols["status"], cols["message"] or "",
+             cols.get("check_type", "full"), time.time() - t)
 
 
 def work(store, scanning):
     """Check everything that is waiting. Requests that arrive meanwhile are taken next."""
     def run():
-        while not stop.is_set() and (r := store.take(scanning)):
-            one(store, r["id"], r["path"])
+        while not stop.is_set() and (r := store.take(scanning, default_check())):
+            one(store, r["id"], r["path"], r["check_type"])
     with ThreadPoolExecutor(config.WORKERS) as ex:
         for f in [ex.submit(run) for _ in range(config.WORKERS)]:
             f.result()
@@ -180,8 +202,9 @@ def requests(store):
         f = os.path.join(folder, n)
         try:
             with open(f, encoding="utf-8") as h:
-                path = os.path.normpath(json.load(h)["path"])
-            problem = accept(store, path)
+                asked = json.load(h)
+            path, kind = os.path.normpath(asked["path"]), asked.get("type")
+            problem = accept(store, path, kind if kind in ("quick", "full") else None)
         except (OSError, ValueError, KeyError, TypeError) as e:
             path, problem = n, f"A check request could not be read: {type(e).__name__}."
         log.info("Requested: %s %s", path, problem or "")
@@ -195,7 +218,8 @@ def root_of(path):
     return next((r for r in roots() if (path + "/").startswith(r.rstrip("/") + "/")), None)
 
 
-def accept(store, path):
+def accept(store, path, kind=None):
+    """kind: 'quick', 'full' or None for the default. Returns what is wrong, or None."""
     root = root_of(path)
     real = os.path.realpath(path)
     if root is None or not (real + "/").startswith(os.path.realpath(root).rstrip("/") + "/"):
@@ -214,7 +238,7 @@ def accept(store, path):
     if not found:
         return f"No videos to check were found in {path}."
     store.add(found)
-    store.request(found)
+    store.request(found, kind or default_check())
 
 
 def main():

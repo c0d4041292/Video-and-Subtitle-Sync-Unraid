@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Subtitle sync status</title>
-<link rel="icon" href="data:,">
+<title>Subcheckarr</title>
+<link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjEgLTYgMjcxIDI3MSI+PHJlY3QgeD0iMjEiIHk9IjMzIiB3aWR0aD0iMjE0IiBoZWlnaHQ9IjE3NiIgcng9IjQwIiBmaWxsPSIjZmZmIiBzdHJva2U9IiMyNjJiMzYiIHN0cm9rZS13aWR0aD0iMjYiLz48cGF0aCBkPSJNNjYgMTAwaDEyNE02NiAxNDRoMzYiIHN0cm9rZT0iIzI2MmIzNiIgc3Ryb2tlLXdpZHRoPSIyNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PGcgZmlsbD0ibm9uZSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cGF0aCBkPSJNMTIyIDE2OGwzOCA0MCA3NC05MiIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjYyIi8+PHBhdGggZD0iTTEyMiAxNjhsMzggNDAgNzQtOTIiIHN0cm9rZT0iIzEyYjM0NyIgc3Ryb2tlLXdpZHRoPSIzMiIvPjwvZz48L3N2Zz4=">
 <style>
 :root {
   color-scheme: light;
@@ -28,7 +28,8 @@ body { margin: 0; background: var(--page); color: var(--ink);
   font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 main { max-width: 1120px; margin: 0 auto; padding: 28px 20px 60px; }
 [hidden] { display: none !important; }
-h1 { font-size: 20px; font-weight: 650; margin: 0; }
+h1 { font-size: 20px; font-weight: 650; margin: 0; display: flex; align-items: center; gap: 10px; }
+.logo { width: 36px; height: 36px; flex: none; }
 p { margin: 0; }
 button, input, select { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -66,6 +67,24 @@ header { margin-bottom: 24px; }
 .searches h2 { font-size: 15px; font-weight: 650; margin: 0 0 6px; }
 .searches ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; overflow-wrap: anywhere; }
 .replace p { margin-top: 10px; max-width: 70ch; }
+
+.buttons { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+#settings { padding: 24px 0; max-width: 640px; }
+#settings fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 16px; }
+#settings legend { font-weight: 650; padding: 0; margin-bottom: 12px; }
+#settings label { display: grid; grid-template-columns: auto 1fr; gap: 0 10px; cursor: pointer; }
+#settings label span { grid-column: 2; }
+#settings input { margin: 4px 0 0; width: 16px; height: 16px; accent-color: var(--focus); }
+#settings > p { margin-top: 18px; }
+
+.now { margin-top: 26px; }
+.now h2 { font-size: 15px; font-weight: 650; margin: 0 0 8px; }
+.now ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; max-width: 620px; }
+.now .line { display: flex; justify-content: space-between; gap: 16px; overflow-wrap: anywhere; }
+.now .line .num { flex: none; }
+.meter { height: 6px; border-radius: 3px; background: var(--rest); margin: 6px 0 4px; overflow: hidden; }
+.meter i { display: block; height: 100%; width: 0; background: var(--focus); transition: width 1s linear; }
+@media (prefers-reduced-motion: reduce) { .meter i { transition: none; } }
 
 .tools { display: flex; justify-content: space-between; align-items: end; gap: 12px; flex-wrap: wrap;
   border-bottom: 1px solid var(--line); }
@@ -115,7 +134,7 @@ tr.episode > td:first-child { padding-left: 30px; }
 .act { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 4px 12px; cursor: pointer; }
 .act:hover { border-color: var(--ink-2); }
 .act:disabled { background: none; border-color: transparent; color: var(--ink-2); cursor: default; }
-.detail .act { margin-top: 12px; }
+.detail .act, .detail > td > p { margin-top: 10px; }
 .more { padding: 14px 0; text-align: center; }
 .hidden-text { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; white-space: nowrap; }
 
@@ -126,8 +145,10 @@ tr.episode > td:first-child { padding-left: 30px; }
 .crumbs button:focus-visible, .folder:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .folder { font-weight: 600; }
 .browse th { padding: 9px 12px; border-top: 1px solid var(--line); }
-.browse th:nth-child(1) { width: 52%; } .browse th:nth-child(2) { width: 28%; } .browse th:nth-child(3) { width: 20%; }
+.browse th:nth-child(1) { width: 48%; } .browse th:nth-child(2) { width: 26%; } .browse th:nth-child(3) { width: 26%; }
+.browse .buttons { justify-content: flex-end; }
 .browse td:last-child { text-align: right; }
+.browse td + td { overflow-wrap: break-word; }
 .browse .state { display: flex; gap: 7px; align-items: baseline; }
 .error { padding: 10px 14px; border-radius: 6px; background: var(--note); margin-bottom: 12px; }
 .empty { padding: 36px 12px; background: var(--surface); text-align: center; color: var(--ink-2); }
@@ -139,7 +160,7 @@ tr.episode > td:first-child { padding-left: 30px; }
   .c-title { width: 64%; } .c-off { width: 36%; }
   .failed .c-title { width: 48%; } .failed .c-why { display: table-cell; width: 52%; }
   .synced .c-title { width: 64%; }
-  .browse th:nth-child(1) { width: 44%; } .browse th:nth-child(2) { width: 26%; } .browse th:nth-child(3) { width: 30%; }
+  .browse th:nth-child(1) { width: 36%; } .browse th:nth-child(2) { width: 36%; } .browse th:nth-child(3) { width: 28%; }
   .tabs { gap: 4px 18px; flex-wrap: wrap; }
   .counts { gap: 12px 28px; }
   .headline b { font-size: 42px; }
@@ -153,7 +174,7 @@ tr.episode > td:first-child { padding-left: 30px; }
   <div id="sample" class="banner" hidden><strong>Sample data.</strong> These titles are made up. <a href="/">Show my real results</a></div>
   <div id="alert" class="banner" role="status" hidden></div>
   <header>
-    <h1>Subtitle sync status</h1>
+    <h1><svg class="logo" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="1 -6 271 271"><rect x="21" y="33" width="214" height="176" rx="40" fill="#fff" stroke="#262b36" stroke-width="26"/><path d="M66 100h124M66 144h36" stroke="#262b36" stroke-width="24" stroke-linecap="round"/><g fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M122 168l38 40 74-92" stroke="#fff" stroke-width="62"/><path d="M122 168l38 40 74-92" stroke="#12b347" stroke-width="32"/></g></svg>Subcheckarr</h1>
     <p id="scan">Loading…</p>
   </header>
 
@@ -167,6 +188,7 @@ tr.episode > td:first-child { padding-left: 30px; }
       <div class="bar" id="bar" aria-hidden="true"></div>
       <dl class="counts num" id="counts"></dl>
       <div class="libs" id="libs"></div>
+      <div class="now" id="now" hidden><h2>Checking now</h2><ul id="now-list"></ul></div>
     </section>
 
     <section aria-label="Files">
@@ -186,6 +208,17 @@ tr.episode > td:first-child { padding-left: 30px; }
         </table>
         <p class="empty" id="browse-empty" hidden></p>
       </div>
+      <div id="settings" hidden>
+        <fieldset>
+          <legend>Which check runs by default</legend>
+          <label><input type="radio" name="default-check" value="full"> <strong>Full check</strong>
+            <span class="quiet">Reads the whole file. Slower, and the most reliable.</span></label>
+          <label><input type="radio" name="default-check" value="quick"> <strong>Quick check</strong>
+            <span class="quiet">Listens to about a quarter of a movie and a third of an episode. It can miss a small jump near the end. It switches to a full check when it isn't sure, and for videos with English subtitles inside the file, because reading those means reading the whole file.</span></label>
+        </fieldset>
+        <p class="quiet">This is used for the normal scan. It applies to videos checked from now on, and earlier results stay as they are. Under "Browse media" you can pick either check for a video or folder.</p>
+        <p id="settings-note" role="status"></p>
+      </div>
       <table id="table">
         <thead><tr id="head"></tr></thead>
         <tbody id="rows"></tbody>
@@ -200,7 +233,7 @@ tr.episode > td:first-child { padding-left: 30px; }
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-const REFRESH_MS = 15000, BUSY_MS = 4000, PAGE = 300, STALLED_S = 300, TRACK_S = 5;
+const REFRESH_MS = 15000, BUSY_MS = 4000, NOW_MS = 3000, STUCK_S = 180, PAGE = 300, STALLED_S = 300, TRACK_S = 5;
 const isSample = new URLSearchParams(location.search).get("sample") === "1";
 
 const PROBLEM = {
@@ -217,6 +250,7 @@ const TABS = [
   ["could_not_check", "Could not check"],
   ["in_sync", "In sync"],
   ["browse", "Browse media"],
+  ["settings", "Settings"],
 ];
 const FIRST_SORT = {
   needs_attention: { key: "offset", dir: -1 }, could_not_check: { key: "title", dir: 1 }, in_sync: { key: "checked", dir: -1 },
@@ -375,6 +409,8 @@ function cell(key, f) {
     td.classList.add("num"); td.append(confidenceText(f.worst));
   } else if (f.checked_at) {
     td.title = localTime(f.checked_at); td.append(ago(f.checked_at));
+    const types = new Set((f.episodes || [f]).map(x => checkName(x.check_type)));
+    td.append(el("div", { className: "quiet" }, types.size === 1 ? [...types][0].split(" ")[0] : "Quick and full"));
   }
   return td;
 }
@@ -443,14 +479,20 @@ async function getJson(url, options) {
 
 const isWaiting = path => folder.waiting.some(p => path === p || path.startsWith(p + "/"));
 
-function checkButton(path, label, state) {
+const CHECKS = { quick: "Quick check", full: "Full check" };
+const checkName = type => CHECKS[type] || CHECKS.full;  // results from before there were two kinds are full checks
+
+function checkButtons(path, state) {
   if (state) return el("button", { className: "act", disabled: true }, state);
-  const button = el("button", { className: "act", "data-id": "check:" + path }, label);
+  return el("span", { className: "buttons" }, ...Object.keys(CHECKS).map(type => checkButton(path, type)));
+}
+function checkButton(path, type) {
+  const button = el("button", { className: "act", "data-id": `check:${type}:${path}` }, CHECKS[type]);
   button.addEventListener("click", async () => {
     button.disabled = true;
     try {
       const { waiting } = await getJson("/api/check", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path }) });
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path, type }) });
       folder.waiting = waiting; folder.error = ""; confirming = "";
       renderView();
       schedule(BUSY_MS);
@@ -486,10 +528,9 @@ function entryRow(entry) {
   let action;
   if (entry.library && !state && confirming !== entry.path) {
     // A whole library can take days, so it takes a second click.
-    action = el("button", { className: "act", "data-id": "check:" + entry.path, onclick: () => { confirming = entry.path; renderFolder(); } }, "Check all");
+    action = el("button", { className: "act", "data-id": "check:all:" + entry.path, onclick: () => { confirming = entry.path; renderFolder(); } }, "Check all");
   } else {
-    const done = known && !known.counts.pending && !known.counts.checking;
-    action = checkButton(entry.path, entry.library ? "Yes, check it all" : done ? "Check again" : "Check", state);
+    action = checkButtons(entry.path, state);
   }
   return el("tr", {},
     el("td", {}, entry.folder
@@ -564,15 +605,18 @@ async function loadInSync() {
 }
 
 function renderView() {
-  const browsing = tab === "browse";
+  const browsing = tab === "browse", settings = tab === "settings";
   $("browser").hidden = !browsing;
-  $("library").hidden = browsing || data.libraries.length < 2;
+  $("settings").hidden = !settings;
+  $("find").hidden = settings;
+  $("library").hidden = browsing || settings || data.libraries.length < 2;
   $("find").placeholder = browsing ? "Find in this folder" : "Find a title";
   $("find").setAttribute("aria-label", $("find").placeholder);
-  if (!browsing) return renderRows();
-  $("table").hidden = $("empty").hidden = true;
+  if (!browsing && !settings) return renderRows();
+  $("table").hidden = $("empty").hidden = $("more").hidden = true;
   $("foot").textContent = "";
-  renderFolder();
+  if (browsing) return renderFolder();
+  for (const box of document.getElementsByName("default-check")) box.checked = box.value === data.settings.default_check;
 }
 
 function renderRows() {
@@ -591,7 +635,8 @@ function renderRows() {
     return [row, el("tr", { className: inner ? "detail inner" : "detail" }, el("td", { colSpan: cols.length },
       el("div", { className: "path" }, f.path),
       f.subtitles.length ? el("ul", {}, ...f.subtitles.map(s => subtitleItem(s, f))) : null,
-      isSample ? null : checkButton(f.path, "Check again", isWaiting(f.path) ? "Queued" : "")))];
+      f.checked_at ? el("p", { className: "quiet" }, `${checkName(f.check_type)}, ${ago(f.checked_at)}.`) : null,
+      isSample ? null : checkButtons(f.path, isWaiting(f.path) ? "Queued" : "")))];
   }
   $("table").className = { could_not_check: "failed", in_sync: "synced" }[tab] || "";
   $("rows").replaceChildren(...shown.slice(0, limit).flatMap(f => rows(f, false)));
@@ -620,16 +665,16 @@ function renderHead() {
 
 function renderTabs() {
   const counts = libraryCounts();
-  $("tabs").replaceChildren(...TABS.filter(([key]) => key !== "browse" || !isSample).map(([key, label]) =>
+  $("tabs").replaceChildren(...TABS.filter(([key]) => !isSample || TAB_COLUMNS[key]).map(([key, label]) =>
     el("button", { "aria-pressed": String(tab === key), onclick: () => {
-      if (tab !== key) { $("find").value = ""; limit = PAGE; }
+      if (tab !== key) { $("find").value = ""; limit = PAGE; $("settings-note").textContent = ""; }
       tab = key;
-      if (key !== "browse") { sort = FIRST_SORT[key]; renderHead(); }
+      if (TAB_COLUMNS[key]) { sort = FIRST_SORT[key]; renderHead(); }
       renderTabs(); renderView();
       if (key === "browse" && !folder.entries) openFolder(folder.path);
       if (key === "in_sync") loadInSync().then(() => tab === key && renderRows(), lostContact);
       $("tabs").querySelector("[aria-pressed=true]").focus();
-    } }, key === "browse" ? label : `${label} (${count(counts[key])})`)));
+    } }, !TAB_COLUMNS[key] ? label : `${label} (${count(counts[key])})`)));
 }
 
 function addCounts(list) {
@@ -673,6 +718,64 @@ function renderProgress() {
   $("library").value = library;
 }
 
+/* ---- Checking now ---- */
+function length(s) {
+  const min = Math.floor(s / 60);
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
+}
+function nowText(v) {
+  const moved = v.progress_at || (v.progress == null ? v.started_at : null);
+  if (v.progress >= 1) return "Comparing the subtitles with the speech. This can take a minute.";
+  if (moved && secondsBetween(moved, data.now) > STUCK_S) return `No progress for ${span(secondsBetween(moved, data.now))}. The disk may be busy.`;
+  if (v.progress == null) return "Opening the file.";
+  if (v.check_type === "quick") return "Reading parts of the file.";
+  return v.duration_s ? `${length(v.progress * v.duration_s)} of ${length(v.duration_s)} read.` : "Reading the file.";
+}
+/* Rows are kept between updates so that the bars slide instead of jumping. */
+function renderNow() {
+  const list = $("now-list");
+  $("now").hidden = !data.checking.length;
+  const rows = new Map([...list.children].map(li => [li.dataset.video, li]));
+  for (const v of data.checking) {
+    let li = rows.get(String(v.id));
+    if (!li) {
+      li = el("li", {}, el("div", { className: "line" }, el("strong", {}), el("span", { className: "num" })),
+        el("div", { className: "meter", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100" }, el("i", {})),
+        el("div", { className: "quiet num" }));
+      li.dataset.video = v.id;
+      list.append(li);
+    }
+    rows.delete(String(v.id));
+    const [line, meter, text] = li.children, pct = Math.floor((v.progress || 0) * 100);
+    line.children[0].textContent = v.title;
+    line.children[1].textContent = v.progress == null ? "" : pct + "%";
+    meter.setAttribute("aria-label", v.title);
+    meter.setAttribute("aria-valuenow", pct);
+    meter.children[0].style.width = pct + "%";
+    const status = (v.check_type ? checkName(v.check_type) + ". " : "") + nowText(v) + (v.started_at ? ` Started ${ago(v.started_at)}.` : "");
+    if (text.textContent !== status) text.textContent = status;
+  }
+  rows.forEach(li => li.remove());
+}
+
+let nowTimer;
+async function refreshNow() {
+  clearTimeout(nowTimer);
+  if (data && !data.error && data.scan?.state === "checking" && !document.hidden) {
+    try {
+      const got = await getJson("/api/progress" + (isSample ? "?sample=1" : ""));
+      if (!got.error) {
+        const finished = got.last_checked !== data.last_checked;
+        data.checking = got.checking; data.now = got.now;
+        renderNow();
+        if (finished) await refresh();  // counts and lists changed too
+      }
+    } catch (e) { console.error(e); }  // refresh() reports lost contact
+  }
+  clearTimeout(nowTimer);
+  nowTimer = setTimeout(refreshNow, NOW_MS);
+}
+
 function scanLine() {
   const s = data.scan;
   if (!s) return "No scan has started yet.";
@@ -681,8 +784,7 @@ function scanLine() {
 function scanState(s) {
   if (s.state === "listing") return "Looking for videos. The total is still growing.";
   if (s.state === "checking") {
-    const now = data.checking.length ? ` Now checking ${data.checking.join(", ")}.` : "";
-    return `Scan started ${s.started_at ? ago(s.started_at) : "recently"}.${now}`;
+    return `Scan started ${s.started_at ? ago(s.started_at) : "recently"}.`;
   }
   return (s.finished_at ? `Last scan finished ${ago(s.finished_at)}.` : "The checker is idle.")
     + (s.next_scan_at ? ` Next scan ${localTime(s.next_scan_at)}.` : "");
@@ -711,7 +813,7 @@ function render() {
   data.files.forEach(f => f.worst = worst(f));
   $("scan").textContent = scanLine();
   showAlert(alertText());
-  renderProgress(); renderSearches(); renderView();
+  renderProgress(); renderNow(); renderSearches(); renderView();
   if (!$("head").children.length) renderHead();
   const tabFocused = $("tabs").contains(document.activeElement);
   renderTabs();
@@ -746,9 +848,21 @@ $("rows").addEventListener("click", e => {
   renderRows();
   document.querySelector(`.name[data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
 });
+$("settings").addEventListener("change", async e => {
+  const note = $("settings-note");
+  note.textContent = "Saving.";
+  try {
+    const got = await getJson("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ default_check: e.target.value }) });
+    data.settings = got.settings;
+    note.textContent = `Saved. The normal scan now uses the ${checkName(got.settings.default_check).toLowerCase()}.`;
+  } catch (err) { note.textContent = err.message; }
+  renderView();
+});
 $("library").addEventListener("change", e => { library = e.target.value; limit = PAGE; renderTabs(); renderRows(); });
 $("find").addEventListener("input", () => { limit = PAGE; if (data && !data.error) renderView(); });
-refresh();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshNow(); });
+refresh().then(refreshNow);
 </script>
 </body>
 </html>

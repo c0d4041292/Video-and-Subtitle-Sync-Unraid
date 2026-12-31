@@ -25,7 +25,10 @@ PRAGMA user_version = 1;
 NEW_COLUMNS = {"kind": "TEXT NOT NULL DEFAULT 'movie'", "library": "TEXT", "series": "TEXT", "season": "INTEGER",
                "episode": "INTEGER", "episode_end": "INTEGER"}
 NAME = ["title", *NEW_COLUMNS]
-STATE_COLUMNS = {"requested_at": "TEXT", "english_subtitles": "INTEGER", "rules": "INTEGER"}
+STATE_COLUMNS = {"requested_at": "TEXT", "english_subtitles": "INTEGER", "rules": "INTEGER",
+                 "check_started_at": "TEXT", "progress": "REAL", "progress_at": "TEXT",
+                 "check_type": "TEXT", "requested_type": "TEXT"}
+NO_PROGRESS = "check_started_at=NULL,progress=NULL,progress_at=NULL"
 RULES = 3                                 # version of the checking rules, kept with each result
 CHANGED = ("unclear", "jump")             # results that rules newer than the kept ones may improve
 SUBTITLE_COLUMNS = {"jump_at_s": "REAL"}
@@ -67,6 +70,7 @@ class Store:
                 for c, kind in columns.items():
                     if c not in have:
                         self.db.execute(f"ALTER TABLE {table} ADD COLUMN {c} {kind}")
+            self.db.execute(f"UPDATE files SET {NO_PROGRESS}")
             self.db.execute("UPDATE files SET status='pending' WHERE status='checking'")
 
     def scan(self, **kw):
@@ -98,12 +102,12 @@ class Store:
                 if gone(r):
                     self.db.execute("DELETE FROM files WHERE id=?", (r["id"],))
 
-    def request(self, paths):
-        """Someone asked for these to be checked now, whatever their earlier result."""
+    def request(self, paths, kind="full"):
+        """Someone asked for these to be checked now, whatever their earlier result. The latest kind asked for wins."""
         with self.lock, self.db:
             for p in paths:
-                self.db.execute("UPDATE files SET requested_at=?, status=CASE status WHEN 'checking' THEN status "
-                                "ELSE 'pending' END WHERE path=? AND requested_at IS NULL", (now(), p))
+                self.db.execute("UPDATE files SET requested_at=coalesce(requested_at, ?), requested_type=?, status=CASE "
+                                "status WHEN 'checking' THEN status ELSE 'pending' END WHERE path=?", (now(), kind, p))
 
     def request_note(self, problem):
         """Show why a request failed, and take that down again after one that works."""
@@ -113,14 +117,24 @@ class Store:
                                 (problem, self.noted, problem is not None))
             self.noted = problem
 
-    def take(self, scanning):
-        """The next file to check: requested ones first, then, during a scan, the rest in order."""
+    def take(self, scanning, default="full"):
+        """The next file to check: requested ones first, then, during a scan, the rest in order.
+
+        Its check_type is the kind asked for, or the default."""
         with self.lock, self.db:
             r = self.db.execute("SELECT id, path FROM files WHERE status='pending' AND (requested_at IS NOT NULL OR ?) "
                                 "ORDER BY requested_at IS NULL, requested_at, path LIMIT 1", (scanning,)).fetchone()
             if r:
-                self.db.execute("UPDATE files SET status='checking' WHERE id=?", (r["id"],))
+                self.db.execute("UPDATE files SET status='checking',check_started_at=?,progress=NULL,progress_at=NULL,"
+                                "check_type=coalesce(requested_type, ?),requested_type=NULL WHERE id=?",
+                                (now(), default, r["id"]))
+                r = self.db.execute("SELECT id, path, check_type FROM files WHERE id=?", (r["id"],)).fetchone()
             return r
+
+    def progress(self, fid, duration, fraction, kind):
+        with self.lock, self.db:
+            self.db.execute("UPDATE files SET duration_s=?,progress=?,progress_at=?,check_type=? WHERE id=? AND status='checking'",
+                            (duration, fraction, now(), kind, fid))
 
     def requested(self):
         with self.lock:
@@ -131,10 +145,15 @@ class Store:
             return self.db.execute("SELECT count(*) FROM files WHERE status='pending'").fetchone()[0]
 
     def finish(self, fid, cols, rows):
-        cols = {"english_subtitles": None, **cols, "checked_at": now(), "rules": RULES, "id": fid}
+        cols = {"english_subtitles": None, "check_type": "full", **cols, "checked_at": now(), "rules": RULES, "id": fid}
         with self.lock, self.db:
             self.db.execute("UPDATE files SET duration_s=:duration_s,status=:status,reason=:reason,message=:message,"
-                            "checked_at=:checked_at,english_subtitles=:english_subtitles,requested_at=NULL,rules=:rules WHERE id=:id", cols)
+                            "checked_at=:checked_at,english_subtitles=:english_subtitles,check_type=:check_type,"
+                            f"rules=:rules,{NO_PROGRESS} WHERE id=:id", cols)
+            # A full check asked for while a quick one was running still has to be done. Anything else is settled now.
+            self.db.execute("UPDATE files SET status='pending' WHERE id=? AND requested_type='full' AND check_type='quick'",
+                            (fid,))
+            self.db.execute("UPDATE files SET requested_at=NULL,requested_type=NULL WHERE id=? AND status!='pending'", (fid,))
             self.db.execute("DELETE FROM subtitles WHERE file_id=?", (fid,))
             for r in rows:
                 self.db.execute(f"INSERT INTO subtitles (file_id,{','.join(r)}) VALUES (?{',?' * len(r)})",

@@ -1,4 +1,4 @@
-# Video and subtitle sync for Unraid
+# <img src="icon.png" width="40" alt=""> Subcheckarr
 
 Finds movies and episodes whose subtitles are early, late or drifting. It compares when people speak with when the
 subtitles appear, and shows progress and the files that need attention on a web page. It does not compare the sound
@@ -40,13 +40,17 @@ Run the same command again. With no folders given, it reuses the settings of the
 
     curl -fsSL https://raw.githubusercontent.com/c0d4041292/Video-and-Subtitle-Sync-Unraid/main/install.sh | bash
 
+The app was called `subsync` before. The first update after that replaces the old container and moves
+`/mnt/user/appdata/subsync` to `/mnt/user/appdata/subcheckarr`, with your settings and results. If the new version does
+not start, the old one is put back.
+
 To check everything after a trial, add ` -s -- --all` to the end of that line. Results are kept.
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--movies FOLDER` | | movie folder |
 | `--tv FOLDER` | | TV or anime folder; repeat for more. To change folders, give all of them again |
-| `--data FOLDER` | `/mnt/user/appdata/subsync` | where results are kept; if you change it, give it every time |
+| `--data FOLDER` | `/mnt/user/appdata/subcheckarr` | where results are kept; if you change it, give it every time |
 | `--port N` | 8585 | port of the web page |
 | `--workers N` | 1 | videos checked at once; more means more disks busy |
 | `--threshold N` | 0.6 | an offset larger than this many seconds needs attention |
@@ -61,9 +65,9 @@ To check everything after a trial, add ` -s -- --all` to the end of that line. R
 A new threshold applies to files checked from then on.
 
 ## Useful commands
-    docker logs -f subsync                                                     # follow along
-    docker exec subsync python -m subsync check "/movies/Folder/File.mkv"      # one file in detail
-    docker rm -f subsync                                                       # remove; results stay in the data folder
+    docker logs -f subcheckarr                                                 # follow along
+    docker exec subcheckarr python -m subsync check "/movies/Folder/File.mkv"  # one file in detail
+    docker rm -f subcheckarr                                                   # remove; results stay in the data folder
 
 Movies are under `/movies` in the container, and each TV folder is under `/tv/<its name>`. A positive offset means the
 subtitles are late.

@@ -2,13 +2,15 @@
 
 Sign rule everywhere: a positive offset means the subtitles appear LATE.
 """
+import threading
 from dataclasses import dataclass
 
 import numpy as np
 
 STEP = 512 / 16000            # seconds per frame, set by the speech detector
 # Windows shrink for short episodes, so a jump at an ad break still shows.
-WINDOW_MIN_S, WINDOW_MAX_S, WINDOWS = 150.0, 480.0, 6
+CHUNK_S = 30.0
+WINDOW_MIN_S, WINDOW_MAX_S, WINDOWS = 150.0, 180.0, 6
 # Subtitles made for one frame rate and played at another.
 _F = 24000 / 1001
 RATIOS = sorted({1.0, 25 / _F, _F / 25, 24 / _F, _F / 24, 25 / 24, 24 / 25})
@@ -43,37 +45,65 @@ def cue_signal(cues, n, ratio=1.0):
     return sig
 
 
-def _highpass(x, seconds=60.0):
-    """Remove slow changes, so a quiet act or long music does not look like a match."""
+def _highpass(x, seconds=60.0, heard=None):
+    """Remove slow changes, so a quiet act or long music does not look like a match.
+
+    heard marks the frames that were listened to; the rest become zero and do not affect the average."""
     k = int(seconds / STEP) | 1
-    pad = np.pad(x, k // 2, mode="reflect") if len(x) > k else np.pad(x, k // 2)
-    c = np.cumsum(np.insert(pad.astype(np.float64), 0, 0))
-    return (x - (c[k:] - c[:-k]) / k).astype(np.float32)
+
+    def total(y):
+        pad = np.pad(y, k // 2, mode="reflect") if len(y) > k else np.pad(y, k // 2)
+        c = np.cumsum(np.insert(pad.astype(np.float64), 0, 0))
+        return c[k:] - c[:-k]
+    if heard is None:
+        return (x - total(x) / k).astype(np.float32)
+    m = heard.astype(np.float32)
+    return np.where(heard, x - total(x * m) / np.maximum(total(m), 1), 0).astype(np.float32)
 
 
-def _curves(speech, cue, max_lag):
+def _windows(spans):
+    """Group the parts that were listened to into overlapping windows: lists of (first, last) frame."""
+    piece = int(CHUNK_S / STEP)
+    chunks = [(i, min(i + piece, b)) for a, b in spans for i in range(a, b, piece)]
+    chunks = [c for c in chunks if c[1] - c[0] > piece // 3]
+    heard = sum(b - a for a, b in chunks) * STEP
+    k = max(1, round(np.clip(heard / WINDOWS, WINDOW_MIN_S, WINDOW_MAX_S) / CHUNK_S))
+    if len(chunks) <= k * 1.5:
+        return chunks, [(0, len(chunks))]
+    hop = max(1, k // 2)
+    groups = [(i, i + k) for i in range(0, len(chunks) - k + 1, hop)]
+    if groups[-1][1] < len(chunks):
+        groups.append((len(chunks) - k, len(chunks)))
+    return chunks, groups
+
+
+_last = threading.local()
+
+
+def _speech_pieces(speech, chunks, size):
+    """The same speech is compared with many versions of the subtitles, so its half of the work is kept."""
+    if getattr(_last, "speech", None) is not speech:
+        _last.value = np.array([np.conj(np.fft.rfft(speech[s:e], size)) for s, e in chunks]).astype(np.complex64)
+        _last.speech = speech
+    return _last.value
+
+
+def _curves(speech, cue, max_lag, plan):
     """z-score of the match at every lag, for each window."""
-    n = len(speech)
-    w = int(np.clip(n * STEP / WINDOWS, WINDOW_MIN_S, WINDOW_MAX_S) / STEP)
-    hop = w // 2
-    if n <= w * 1.5:
-        starts, w = [0], n
-    else:
-        starts = list(range(0, n - w + 1, hop))
-        if n - w - starts[-1] > hop // 4:
-            starts.append(n - w)
-    size = 1 << int(np.ceil(np.log2(w + 2 * max_lag)))
+    chunks, groups = plan
+    size = 1 << int(np.ceil(np.log2(max(b - a for a, b in chunks) + 2 * max_lag)))
     padded = np.pad(cue, (max_lag, max_lag))
+    pieces = np.array([np.fft.rfft(padded[s:e + 2 * max_lag], size) for s, e in chunks]).astype(np.complex64)
+    pieces *= _speech_pieces(speech, chunks, size)
     curves, spreads, centres = [], [], []
-    for s in starts:
-        a, b = speech[s:s + w], padded[s:s + w + 2 * max_lag]
-        r = np.fft.irfft(np.conj(np.fft.rfft(a, size)) * np.fft.rfft(b, size), size)[:2 * max_lag + 1]
+    for i, j in groups:
+        r = np.fft.irfft(pieces[i:j].sum(0), size)[:2 * max_lag + 1]
         # 1.4826 * MAD: spread of the background, not of the peak itself
         med = np.median(r)
-        spread = 1.4826 * np.median(np.abs(r - med))
         curves.append(r - med)
-        spreads.append(spread)
-        centres.append((s + w / 2) * STEP)
+        spreads.append(1.4826 * np.median(np.abs(r - med)))
+        w = np.array([e - s for s, e in chunks[i:j]])
+        centres.append(float(np.average([(s + e) / 2 for s, e in chunks[i:j]], weights=w)) * STEP)
     # A window with hardly any lines has a tiny spread; do not let that inflate its score.
     floor = max(0.5 * float(np.median(spreads)), 1e-6)
     return np.array([c / max(s, floor) for c, s in zip(curves, spreads)]), np.array(centres)
@@ -95,46 +125,70 @@ def _best_path(z):
     return np.array(path[::-1]), float(dp[-1].max()) / np.sqrt(len(z))
 
 
-def _score(sp, cues, n, ratio, max_lag):
-    z, centres = _curves(sp, _highpass(cue_signal(cues, n, ratio)), max_lag)
+def _score(sp, cues, n, ratio, max_lag, plan):
+    z, centres = _curves(sp, _highpass(cue_signal(cues, n, ratio)), max_lag, plan)
     path, score = _best_path(z)
     return score, path, z, centres
 
 
-def _search(sp, cues, n, max_lag, ratios=RATIOS):
+def quick_spans(duration, last_line=None):
+    """Which parts a quick check listens to: a minute in every five, and most of the last minutes with dialogue.
+
+    An offset that changes partway stays changed, so the end says the most about the rest."""
+    end = min(last_line or 0.92 * duration, 0.97 * duration)
+    parts = [(t, min(t + 60.0, duration)) for t in np.arange(120.0, duration - 20, 300.0)]
+    parts.append((end - min(420.0, 0.15 * duration), end))
+    out = []
+    for a, b in sorted(parts):
+        if out and a <= out[-1][1] + 30:
+            out[-1] = (out[-1][0], max(b, out[-1][1]))
+        else:
+            out.append((float(a), float(b)))
+    return out
+
+
+def _search(sp, cues, n, max_lag, plan, ratios=RATIOS):
     """Best (ratio, score details). Another speed must be clearly better before it beats "same speed"."""
     best = None
     for r in ratios:
-        got = _score(sp, cues, n, r, max_lag)
+        got = _score(sp, cues, n, r, max_lag, plan)
         rank = got[0] - (0 if r == 1 else 1.0)
         if best is None or rank > best[0]:
             best = (rank, r, got)
     return best[1], best[2]
 
 
-def align(speech, cues, max_offset_s=120.0, bias_s=0.0):
-    r = _align(speech, cues, max_offset_s, bias_s, RATIOS)
-    if r.confidence < 0.2:
-        wide = _align(speech, cues, max_offset_s, bias_s, STRETCHES)
+def align(speech, cues, max_offset_s=120.0, bias_s=0.0, spans=None):
+    """speech: speech probability per STEP. cues: [(start, end)] in seconds. spans: the parts that were listened to,
+    if not all; an unsure answer is then left for a full check instead of being searched further."""
+    r = _align(speech, cues, max_offset_s, bias_s, RATIOS, spans)
+    if r.confidence < 0.2 and spans is None:
+        wide = _align(speech, cues, max_offset_s, bias_s, STRETCHES, spans)
         if wide.confidence >= 0.4:                # a wider search needs a clearer answer
             return wide
     return r
 
 
-def _align(speech, cues, max_offset_s, bias_s, ratios):
-    """speech: speech probability per STEP. cues: [(start, end)] in seconds."""
+def _align(speech, cues, max_offset_s, bias_s, ratios, spans=None):
     n = len(speech)
     duration = n * STEP
     max_lag = int(max_offset_s / STEP)
-    sp = _highpass(np.asarray(speech, np.float32))
-    ratio, (score, path, z, centres) = _search(sp, cues, n, max_lag, ratios)
+    heard = None
+    if spans is not None:
+        spans = [(int(a / STEP), min(int(b / STEP), n)) for a, b in spans]
+        heard = np.zeros(n, bool)
+        for a, b in spans:
+            heard[a:b] = True
+    plan = _windows(spans or [(0, n)])
+    sp = _highpass(np.asarray(speech, np.float32), heard=heard)
+    ratio, (score, path, z, centres) = _search(sp, cues, n, max_lag, plan, ratios)
 
     # The same search on subtitles that cannot match shows what chance looks like.
     end = max(b for _, b in cues)
     decoys = [[(end - b, end - a) for a, b in cues]]
     for f in (1 / 3, 1 / 2, 2 / 3) if ratios is RATIOS else (1 / 2,):
         decoys.append([((a + f * duration) % duration, (a + f * duration) % duration + b - a) for a, b in cues])
-    chance = max(_search(sp, d, n, max_lag, ratios)[1][0] for d in decoys)
+    chance = max(_search(sp, d, n, max_lag, plan, ratios)[1][0] for d in decoys)
 
     zs = z[np.arange(len(path)), path]
     lags = (path - max_lag) * STEP
