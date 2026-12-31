@@ -137,22 +137,13 @@ def reporter(store, fid):
     return report
 
 
-def setting(name):
-    """What was chosen on the settings page, or None. Read each time, so a change needs no restart."""
-    try:
-        with open(os.path.join(config.CONFIG_DIR, "settings.json"), encoding="utf-8") as f:
-            return json.load(f)[name]
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-
-
 def default_check():
-    return "quick" if setting("default_check") == "quick" else "full"
+    return "quick" if config.setting("default_check") == "quick" else "full"
 
 
 def at_once():
     """How many videos to check at the same time. The settings page wins over WORKERS from the installer."""
-    n = setting("videos_at_once")
+    n = config.setting("videos_at_once")
     return min(n, config.MAX_WORKERS) if type(n) is int and n >= 1 else config.WORKERS
 
 

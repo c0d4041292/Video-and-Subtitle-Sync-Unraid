@@ -128,9 +128,12 @@ def waiting():
 MAX_AT_ONCE = 4
 
 
-def whole(text, otherwise):
+MAX_AUTO = 1000
+
+
+def whole(text, otherwise, least=1):
     try:
-        return max(1, int(text))
+        return max(least, int(text))
     except (TypeError, ValueError):
         return otherwise
 
@@ -140,6 +143,7 @@ SETTINGS = {
     "compact": (False, lambda v: isinstance(v, bool)),
     "theme": ("system", lambda v: v in ("system", "light", "dark")),
     "videos_at_once": (min(whole(os.environ.get("WORKERS"), 1), MAX_AT_ONCE), lambda v: type(v) is int and 1 <= v <= MAX_AT_ONCE),
+    "auto_searches": (min(whole(os.environ.get("AUTO_SEARCHES"), 0, 0), MAX_AUTO), lambda v: type(v) is int and 0 <= v <= MAX_AUTO),
 }
 _settings_lock = threading.Lock()
 

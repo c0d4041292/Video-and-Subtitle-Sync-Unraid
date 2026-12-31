@@ -211,16 +211,17 @@ def test_progress(site):
 
 def test_settings(site):
     chosen = site.root / "config" / "settings.json"
-    start = {"default_check": "full", "compact": False, "theme": "system", "videos_at_once": 1}
+    start = {"default_check": "full", "compact": False, "theme": "system", "videos_at_once": 1, "auto_searches": 0}
     assert site("/api/status")[1]["settings"] == start
     picked = {}
-    for name, value in (("default_check", "quick"), ("compact", True), ("theme", "dark"), ("videos_at_once", 3)):
+    for name, value in (("default_check", "quick"), ("compact", True), ("theme", "dark"), ("videos_at_once", 3), ("auto_searches", 300)):
         picked[name] = value
         assert site("/api/settings", {"name": name, "value": value}) == (200, {"settings": {**start, **picked}})
         assert json.loads(chosen.read_text()) == picked and not list(chosen.parent.glob("*.tmp"))
     assert site("/api/settings", {"name": "compact", "value": False}, kind="text/plain")[0] == 415
     for name, bad in (("default_check", ("other", None, ["quick"], {})), ("compact", ("yes", None, 1, [])),
                       ("theme", ("pink", None, '"><script>', ["dark"])), ("videos_at_once", (0, 5, -1, "2", 2.0, True, None)),
+                      ("auto_searches", (-1, 1001, "300", 2.5, True, None)),
                       ("other", (1,)), (None, (1,)), (["theme"], ("dark",))):
         for value in bad:
             assert site("/api/settings", {"name": name, "value": value})[0] == 400, (name, value)

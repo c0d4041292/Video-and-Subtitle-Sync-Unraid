@@ -170,7 +170,7 @@ def film(tmp_path, monkeypatch):
         return store.replacement("waiting")
 
     def last():
-        return dict(store.db.execute("SELECT * FROM replacements ORDER BY id DESC").fetchone())
+        return dict(store.db.execute("SELECT * FROM replacements WHERE state!='waiting' ORDER BY id DESC").fetchone())
     film = dict(start=start, press=press, last=last, worker=worker, store=store, sub=sub, checked=checked, heard=heard, video=str(video))
     yield type("Film", (), film)
     for s in stands:
@@ -225,7 +225,7 @@ def test_put_back_is_checked_again_if_something_else_changed(film):
         film.worker.one(r)
     finally:
         replace.ACTIONS["search"] = find
-    assert film.checked == [film.video]
+    assert signature_of(film) != look(film.video)[3]                  # the sync that follows ends with a check
 
 
 def test_old_one_was_in_sync_after_all(film):
@@ -329,6 +329,87 @@ def test_sync_of_another_film(film):
     assert not any(x.split()[0] != "GET" for x in stand.log)
 
 
+def follow(film):
+    """The work that waits after a search."""
+    r = film.store.replacement("waiting")
+    assert r["action"] == "sync" and r["auto"] == 1 and film.store.replacement("working") is None
+    return r
+
+
+@pytest.mark.parametrize("offers", [[], [("a", text(2, offset=9))], [("a", text(2, offset=1.5))]])
+def test_sync_follows_a_search(film, offers):
+    film.start(offers)
+    film.worker.one(film.press())
+    assert film.last()["action"] == "search" and film.checked == []
+    film.worker.one(follow(film))
+    assert film.last()["result"] == "synced" and film.checked == [film.video] and film.store.replacement("waiting") is None
+
+
+def test_no_sync_after_a_search_that_worked(film):
+    film.start([("a", text(2))])
+    film.worker.one(film.press())
+    assert film.last()["result"] == "replaced" and film.store.replacement("waiting") is None and film.checked == [film.video]
+
+
+def test_sync_that_cannot_work_is_not_repeated(film):
+    film.start([])
+    film.sub.write_text(srt(subtitles([(a * 0.7 + 7 * np.sin(a), a * 0.7 + 7 * np.sin(a) + 2) for a, _ in LINES[5:]], 1)))
+    film.worker.one(film.press())
+    film.worker.one(follow(film))
+    assert film.last()["result"] == "no_fix"
+    film.worker.one(film.press())
+    assert film.last()["action"] == "search" and film.store.replacement("waiting") is None
+
+
+def test_many_automatic_searches_a_day(film, monkeypatch):
+    """Syncs do not count, and the time between searches leaves room for all of them."""
+    film.start([])
+    monkeypatch.setattr(replace.config, "AUTO_SEARCHES", 480)
+    add = "INSERT INTO replacements (path,sub_path,state,requested_at,action,auto) VALUES ('x','x','done',?,?,1)"
+    film.store.db.execute(add, (replace.now(replace.timedelta(seconds=-150)), "search"))
+    film.store.db.execute(add, (replace.now(), "sync"))
+    film.worker.automatic()
+    assert film.store.replacement("waiting") is None
+    film.store.db.execute("UPDATE replacements SET requested_at=? WHERE action='search'",
+                          (replace.now(replace.timedelta(seconds=-170)),))
+    film.worker.automatic()
+    assert film.store.replacement("waiting")["action"] == "search"
+
+
+def test_automatic_searches_from_the_settings_page(film, monkeypatch):
+    chosen = os.path.join(replace.config.CONFIG_DIR, "settings.json")
+    monkeypatch.setattr(replace.config, "AUTO_SEARCHES", 7)
+    for text_, want in (("", 7), ('{"auto_searches": 300}', 300), ('{"auto_searches": 0}', 0), ('{"auto_searches": "9"}', 7),
+                        ('{"auto_searches": 5000}', 1000)):
+        with open(chosen, "w") as f:
+            f.write(text_)
+        assert replace.auto_searches() == want
+
+
+def test_troublesome_video_does_not_hold_up_the_rest(film, monkeypatch):
+    film.start([])
+    monkeypatch.setattr(replace.config, "AUTO_SEARCHES", 300)
+    other = film.video.replace("Film (2001).mkv", "Other.mkv")
+    film.store.add({other: (dict(title="Other", kind="movie", library="Movies", series=None, season=None, episode=None,
+                                 episode_end=None), 1, 1, "")})
+    film.store.finish(film.store.take(True)["id"], dict(duration_s=1, status="needs_attention", reason="offset", message="x"),
+                      [dict(source="external", sub_path=other[:-4] + ".srt", forced=0, status="needs_attention")])
+    old = "2020-01-01T00:00:00Z"
+    fail = lambda: film.store.db.execute("INSERT INTO replacements (path,sub_path,state,result,requested_at,action,auto,seen) "
+                                         "VALUES (?,?,'done','failed',?,'search',1,'[]')", (film.video, str(film.sub), old))
+    fail()
+    film.worker.automatic()
+    assert film.store.replacement("waiting")["path"] == other
+    film.store.update_replacement(film.store.replacement("waiting")["id"], state="done", result="kept", seen='["x"]', requested_at=old)
+    film.store.db.execute("DELETE FROM files WHERE path=?", (other,))
+    film.worker.automatic()
+    assert film.store.replacement("waiting")["path"] == film.video     # tried again, but not for ever
+    film.store.db.execute("DELETE FROM replacements WHERE state='waiting'")
+    fail(), fail()
+    film.worker.automatic()
+    assert film.store.replacement("waiting") is None
+
+
 def test_missing_scene():
     """Lines of a scene that the video does not have are left out; everything else stays, in order."""
     block = "{}\n00:00:{:02},000 --> 00:00:{:02},000\nLine {}\n\n"
@@ -364,7 +445,8 @@ def test_automatic_search(film, monkeypatch):
     r = film.store.replacement("waiting")
     assert r["auto"] == 1
     film.worker.one(r)
-    assert film.last()["result"] == "kept"
+    assert film.last()["result"] == "kept" and film.store.replacement("waiting")["action"] == "sync"
+    film.store.update_replacement(film.store.replacement("waiting")["id"], state="done", result="no_fix", seen=film.last()["seen"])
 
     def flag():
         fid = film.store.db.execute("SELECT id FROM files").fetchone()[0]
@@ -392,6 +474,7 @@ def test_automatic_search(film, monkeypatch):
     film.worker.one(film.store.replacement("waiting"))               # Bazarr is down: later, not never
     film.store.db.execute("UPDATE replacements SET requested_at='2020-01-01T00:00:00Z'")
     flag()
+    film.worker.trouble()                                            # twice in a row is not about one video
     assert waiting() == (1, None)
     film.worker.auto_after = 0
     assert waiting()[1]["auto"] == 1
@@ -400,7 +483,7 @@ def test_automatic_search(film, monkeypatch):
 
 def test_requests_are_checked(film):
     film.start([])
-    assert film.press() and film.press()["id"] == film.last()["id"] == 1
+    assert film.press() and film.press()["id"] == 1
     assert not film.store.add_replacement(film.video, "/etc/passwd")
     assert not film.store.add_replacement("/etc/passwd", str(film.sub))
 
