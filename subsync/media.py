@@ -15,6 +15,8 @@ onnxruntime.disable_telemetry_events()
 log = logging.getLogger("subsync")
 IMAGE_CODECS = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle"}
 TEXT_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
+STEP = 512 / 16000            # seconds of audio for each speech value
+WARM_S = 2.0                  # read before each part, to settle the speech detector
 SUB_EXT = {".srt", ".ass", ".ssa", ".vtt", ".sup", ".idx"}
 
 
@@ -98,11 +100,29 @@ def read(path, subs, audio, tmp, report=None):
     return speech, cues
 
 
-def _pass(path, audio, text, image, tmp, report=None):
+def read_parts(path, audio, spans, duration, tmp, report=None):
+    """Speech in the given (start, end) parts only, skipping over the rest of the file. The rest is zero."""
+    speech, done = np.zeros(int(duration / STEP) + 1, np.float32), 0.0
+    for a, b in spans:
+        start = max(0.0, a - WARM_S)
+        p = _pass(path, audio, [], [], tmp, None, (start, b - start))
+        i, skip, want = int(a / STEP), round((a - start) / STEP), int((min(b, duration) - a) / STEP)
+        p = p[skip:skip + want][:len(speech) - i]
+        if len(p) < want * 0.9:
+            raise ReadError("skipping within this file does not work")
+        speech[i:i + len(p)] = p
+        done += b - a
+        if report:
+            report(done / sum(y - x for x, y in spans) * duration)
+    return speech
+
+
+def _pass(path, audio, text, image, tmp, report=None, part=None):
     # In surround sound the centre speaker carries the dialogue.
     centre = "FC" if audio.get("channels", 0) >= 5 else None
     af = "pan=mono|c0=0.7*FC+0.15*FL+0.15*FR," if centre else ""
-    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-threads", "2", "-i", path,
+    seek = ["-ss", f"{part[0]:.3f}", "-t", f"{part[1]:.3f}"] if part else []
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "2", *seek, "-i", path,
            "-map", f"0:{audio['index']}", "-af", af + "aresample=16000:async=1:first_pts=0",
            "-ac", "1", "-f", "s16le", "pipe:1"]
     for s in text:

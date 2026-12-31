@@ -4,7 +4,7 @@ import re
 import tempfile
 
 from . import config, media
-from .align import STEP, align
+from .align import STEP, align, quick_spans
 
 
 def externals(path, only_video):
@@ -81,7 +81,7 @@ def _state(x):
     return "in sync" if abs(x) <= config.THRESHOLD_S else f"{_secs(x)} {_side(x)}"
 
 
-def judge(speech, cues, row):
+def judge(speech, cues, row, spans=None):
     """Fill in the result columns of one subtitle row."""
     row.update(status="could_not_check", reason=None, message=None, offset_s=None, drift_s=None,
                max_offset_s=None, jump_at_s=None, confidence=None, confidence_level=None)
@@ -90,7 +90,7 @@ def judge(speech, cues, row):
     if len(cues) < config.MIN_CUES:
         what = "a forced track with" if row["forced"] else "only"
         return dict(row, reason="too_few_lines", message=f"This is {what} {len(cues)} spoken lines, too few to compare.")
-    r = align(speech, cues, config.MAX_OFFSET_S)
+    r = align(speech, cues, config.MAX_OFFSET_S, spans=spans)
     level = "high" if r.confidence >= 0.6 else "medium" if r.confidence >= 0.2 else "low"
     row.update(offset_s=round(r.offset_s, 2), drift_s=round(r.drift_s, 2), max_offset_s=round(r.max_offset_s, 2),
                confidence=round(r.confidence, 2), confidence_level=level)
@@ -120,16 +120,47 @@ def judge(speech, cues, row):
     return dict(row, reason="offset", message=f"The subtitles are {_secs(r.offset_s)} {_side(r.offset_s)}.")
 
 
-def check(path, subs, report=None):
+def _external_rows(external):
+    out = []
+    for p, lang, forced in external:
+        row = dict(source="external", stream_index=None, sub_path=p, language=lang, title=None, forced=forced,
+                   codec=os.path.splitext(p)[1][1:].lower())
+        try:
+            found = media.read_external(p)
+        except OSError:
+            found, row["unsupported"] = [], True
+        out.append((row, found))
+    return out
+
+
+def _quick(path, audio, external, duration, report):
+    """Rows from listening to parts of the file, or None if that did not settle it."""
+    pairs = _external_rows(external)
+    enough = [found for _, found in pairs if len(found) >= config.MIN_CUES]
+    if not enough:
+        return [judge(None, found, row) for row, found in pairs]      # nothing to compare, so nothing to read
+    spans = quick_spans(duration, max(found[-1][1] for found in enough))
+    try:
+        with tempfile.TemporaryDirectory(prefix="subsync-") as tmp:
+            speech = media.read_parts(path, audio, spans, duration, tmp, report)
+    except media.ReadError:
+        return None
+    rows = [judge(speech, found, row, spans) for row, found in pairs]
+    return None if any(r["reason"] == "unclear" for r in rows) else rows
+
+
+def check(path, subs, report=None, quick=False):
     """Returns (file columns, [subtitle rows]).
 
-    report, if given, is called with (length in seconds, fraction read); the fraction is None until audio arrives."""
+    quick reads only parts of the file. It needs separate subtitle files, because finding the ones inside a video means
+    reading all of it, and it turns into a full check whenever the parts do not give a clear answer.
+    report, if given, is called with (length in seconds, fraction read, 'quick' or 'full'); the fraction is None until
+    audio arrives."""
     info = media.probe(path)
     streams = info.get("streams", [])
     duration = float(info.get("format", {}).get("duration") or 0) or None
-    if report and duration:
-        report(duration, None)
-    base = dict(duration_s=duration, status="could_not_check", reason=None, message=None)
+    quick = quick and duration is not None
+    base = dict(check_type="quick" if quick else "full", duration_s=duration, status="could_not_check", reason=None, message=None)
     tracks = [s for s in streams if s.get("codec_type") == "subtitle"]
     embedded = [s for s in tracks if media.spoken_language(s) in ("en", None)]
     named = [(p, *_ext_tags(path, p)) for p in subs]
@@ -145,11 +176,22 @@ def check(path, subs, report=None):
     if not audio:
         return dict(base, reason="no_english_audio", message="This video has no English audio track."), []
 
+    def tell(part, kind="full"):
+        if report and duration:
+            report(duration, part, kind)
+
+    quick = quick and not embedded
+    base["check_type"] = "quick" if quick else "full"
+    tell(None, base["check_type"])
+    if quick:
+        rows = _quick(path, audio, external, duration, lambda s: tell(min(s / duration, 0.999), "quick"))
+        if rows:
+            return dict(base, **summary(rows)), rows
+        base["check_type"] = "full"
+        tell(None)
     with tempfile.TemporaryDirectory(prefix="subsync-") as tmp:
-        speech, cues = media.read(path, embedded, audio, tmp,
-                                  report and duration and (lambda s: report(duration, min(s / duration, 0.999))))
-    if report and duration:
-        report(duration, 1.0)
+        speech, cues = media.read(path, embedded, audio, tmp, duration and (lambda s: tell(min(s / duration, 0.999))))
+    tell(1.0)
     if duration and len(speech) * 512 / 16000 < duration * 0.9 - 60:
         return dict(base, reason="read_error", message="The audio stops well before the end of the file."), []
 
@@ -162,14 +204,7 @@ def check(path, subs, report=None):
             source="embedded", stream_index=s["index"], sub_path=None, codec=s.get("codec_name"),
             language=tags.get("language"), title=tags.get("title"), forced=int(bool(s["disposition"].get("forced"))),
             unsupported=s["index"] not in cues)))
-    for p, lang, forced in external:
-        row = dict(source="external", stream_index=None, sub_path=p, language=lang, title=None, forced=forced,
-                   codec=os.path.splitext(p)[1][1:].lower())
-        try:
-            found = media.read_external(p)
-        except OSError:
-            found, row["unsupported"] = [], True
-        rows.append(judge(speech, found, row))
+    rows += [judge(speech, found, row) for row, found in _external_rows(external)]
     return (dict(base, **summary(rows)), rows) if rows else none
 
 

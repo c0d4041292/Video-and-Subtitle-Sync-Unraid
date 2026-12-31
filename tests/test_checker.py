@@ -112,7 +112,7 @@ def test_progress(lib, tmp_path):
     write(d / "Prog.srt", srt(subtitles(lines, 1)))
     ff("-i", wav, "-c:a", "flac", d / "Prog.mkv")
     got = []
-    check(str(d / "Prog.mkv"), [str(d / "Prog.srt")], lambda total, part: got.append((total, part)))
+    check(str(d / "Prog.mkv"), [str(d / "Prog.srt")], lambda total, part, kind: got.append((total, part)))
     parts = [p for _, p in got[1:]]
     assert got[0][1] is None and parts[-1] == 1.0 and parts == sorted(parts) and len(parts) > 50
     assert all(abs(t - 2700) < 1 for t, _ in got) and abs(parts[len(parts) // 2] - 0.5) < 0.05
@@ -120,12 +120,41 @@ def test_progress(lib, tmp_path):
     st.add({"/movies/a.mkv": (describe("/movies/a.mkv", "/movies"), 1, 1, "")})
     fid, row = st.take(True)["id"], lambda: st.db.execute("SELECT * FROM files").fetchone()
     assert row()["check_started_at"] and row()["progress"] is None
-    app.reporter(st, fid)(100.0, 1.0)
+    app.reporter(st, fid)(100.0, 1.0, "full")
     assert (row()["duration_s"], row()["progress"]) == (100.0, 1.0) and row()["progress_at"]
     st = Store(str(tmp_path))                                     # stopped halfway and started again
     assert row()["status"] == "pending" and row()["progress"] is None and row()["check_started_at"] is None
     st.finish(st.take(True)["id"], dict(duration_s=100, status="in_sync", reason=None, message=None), [])
     assert row()["progress_at"] is None and row()["check_started_at"] is None
+
+
+def test_quick_check(lib, tmp_path):
+    d, wav, lines = lib
+    m = d / "Quick.mkv"
+    ff("-f", "lavfi", "-i", "color=s=64x36:r=2:d=2700", "-i", wav, "-c:v", "libx264", "-preset", "ultrafast", "-g", 20,
+       "-c:a", "ac3", m)
+    got = []
+
+    def run(cues):
+        got.clear()
+        return check(str(m), [str(write(tmp_path / "s.srt", srt(cues)))], lambda *a: got.append(a), True)
+    cols, rows = run(subtitles(lines, 1))
+    assert (cols["status"], cols["check_type"]) == ("in_sync", "quick") and abs(rows[0]["offset_s"]) < 0.25
+    assert {k for _, _, k in got} == {"quick"} and got[0][1] is None and got[-1][1] > 0.99
+    cols, rows = run(subtitles(lines, 2, offset=2))
+    assert (cols["reason"], cols["check_type"]) == ("offset", "quick") and abs(rows[0]["offset_s"] - 2) < 0.25
+    cols, rows = run(subtitles(lines, 2, cuts=[(1400, 5)]))
+    assert cols["reason"] == "jump" and abs(rows[0]["max_offset_s"] - 5) < 0.3
+    cols, rows = run(subtitles(movie(8, 45)[1], 1))              # no clear answer: the whole file is read
+    assert (cols["reason"], cols["check_type"]) == ("unclear", "full") and got[-1] == (got[0][0], 1.0, "full")
+
+
+def test_quick_is_full_when_subtitles_are_inside(lib):
+    d, wav, lines = lib
+    s = write(d / "in.srt", srt(subtitles(lines, 1)))
+    ff("-i", wav, "-i", s, "-map", 0, "-map", 1, "-c:a", "flac", d / "In.mkv")
+    cols, _ = check(str(d / "In.mkv"), [], None, True)
+    assert (cols["status"], cols["check_type"]) == ("in_sync", "full")
 
 
 def test_wrong_subtitles_are_not_called_in_sync(lib):
@@ -250,7 +279,7 @@ def test_scan_keeps_results_and_retries_changes(tmp_path, monkeypatch):
     assert st.db.execute("SELECT DISTINCT reason FROM files").fetchone()[0] == "read_error"
     seen = []
 
-    def fake(s, i, p):
+    def fake(s, i, p, kind="full"):
         seen.append(os.path.basename(p))
         s.finish(i, dict(duration_s=1, status="in_sync", reason=None, message=None), [])
     monkeypatch.setattr(app, "one", fake)
@@ -282,15 +311,15 @@ def small(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CONFIG_DIR", str(tmp_path / "config"))
     seen = []
 
-    def fake(s, i, p):
+    def fake(s, i, p, kind="full"):
         seen.append(os.path.relpath(p, tmp_path / "tv"))
         s.finish(i, dict(duration_s=1, status="in_sync", reason=None, message=None), [])
     monkeypatch.setattr(app, "one", fake)
     return tmp_path, Store(str(tmp_path / "config")), seen
 
 
-def ask(root, path):
-    (root / "config/requests/r.json").write_text(json.dumps({"path": str(path)}))
+def ask(root, path, kind=None):
+    (root / "config/requests/r.json").write_text(json.dumps({"path": str(path), **({"type": kind} if kind else {})}))
 
 
 def test_check_now(small):
@@ -315,6 +344,33 @@ def test_requests_go_first(small):
     ask(root, root / "tv/Shows/Two/e1.mkv")
     app.requests(st), app.work(st, True)
     assert seen[0] == "Shows/Two/e1.mkv" and len(seen) == 4
+
+
+def test_quick_or_full(small):
+    root, st, seen = small
+    kinds, one = [], root / "tv/Shows/One/e1.mkv"
+
+    def fake(s, i, p, kind="full"):
+        kinds.append(kind)
+        if len(kinds) == 1:                                       # while it runs, the other kind is asked for
+            ask(root, one, "full")
+            app.requests(s)
+        s.finish(i, dict(duration_s=1, status="in_sync", reason=None, message=None, check_type=kind), [])
+    app.one = fake                                                # undone with the fixture's own patch
+    ask(root, one, "quick")
+    app.requests(st), app.work(st, False)
+    assert kinds == ["quick", "full"] and not st.requested()
+    assert st.db.execute("SELECT check_type, requested_type FROM files WHERE path=?", (str(one),)).fetchone()[:] == ("full", None)
+    settings = root / "config/settings.json"
+    settings.write_text('{"default_check": "quick"}')
+    ask(root, one)
+    app.requests(st), app.work(st, False)
+    ask(root, one, "quick"), app.requests(st), ask(root, one, "full"), app.requests(st)      # the later one wins
+    app.work(st, False)
+    settings.write_text("broken")
+    ask(root, one)
+    app.requests(st), app.work(st, False)
+    assert kinds[2:] == ["quick", "full", "full"]
 
 
 def test_bad_requests_are_refused(small):

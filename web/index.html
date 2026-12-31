@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Subtitle sync status</title>
-<link rel="icon" href="data:,">
+<title>Subcheckarr</title>
+<link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjEgLTYgMjcxIDI3MSI+PHJlY3QgeD0iMjEiIHk9IjMzIiB3aWR0aD0iMjE0IiBoZWlnaHQ9IjE3NiIgcng9IjQwIiBmaWxsPSIjZmZmIiBzdHJva2U9IiMyNjJiMzYiIHN0cm9rZS13aWR0aD0iMjYiLz48cGF0aCBkPSJNNjYgMTAwaDEyNE02NiAxNDRoMzYiIHN0cm9rZT0iIzI2MmIzNiIgc3Ryb2tlLXdpZHRoPSIyNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PGcgZmlsbD0ibm9uZSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cGF0aCBkPSJNMTIyIDE2OGwzOCA0MCA3NC05MiIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjYyIi8+PHBhdGggZD0iTTEyMiAxNjhsMzggNDAgNzQtOTIiIHN0cm9rZT0iIzEyYjM0NyIgc3Ryb2tlLXdpZHRoPSIzMiIvPjwvZz48L3N2Zz4=">
 <style>
 :root {
   color-scheme: light;
@@ -28,7 +28,8 @@ body { margin: 0; background: var(--page); color: var(--ink);
   font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 main { max-width: 1120px; margin: 0 auto; padding: 28px 20px 60px; }
 [hidden] { display: none !important; }
-h1 { font-size: 20px; font-weight: 650; margin: 0; }
+h1 { font-size: 20px; font-weight: 650; margin: 0; display: flex; align-items: center; gap: 10px; }
+.logo { width: 36px; height: 36px; flex: none; }
 p { margin: 0; }
 button, input, select { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -173,7 +174,7 @@ tr.episode > td:first-child { padding-left: 30px; }
   <div id="sample" class="banner" hidden><strong>Sample data.</strong> These titles are made up. <a href="/">Show my real results</a></div>
   <div id="alert" class="banner" role="status" hidden></div>
   <header>
-    <h1>Subtitle sync status</h1>
+    <h1><svg class="logo" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="1 -6 271 271"><rect x="21" y="33" width="214" height="176" rx="40" fill="#fff" stroke="#262b36" stroke-width="26"/><path d="M66 100h124M66 144h36" stroke="#262b36" stroke-width="24" stroke-linecap="round"/><g fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M122 168l38 40 74-92" stroke="#fff" stroke-width="62"/><path d="M122 168l38 40 74-92" stroke="#12b347" stroke-width="32"/></g></svg>Subcheckarr</h1>
     <p id="scan">Loading…</p>
   </header>
 
