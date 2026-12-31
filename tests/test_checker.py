@@ -114,16 +114,20 @@ def test_progress(lib, tmp_path):
     write(d / "Prog.srt", srt(subtitles(lines, 1)))
     ff("-i", wav, "-c:a", "flac", d / "Prog.mkv")
     got = []
-    check(str(d / "Prog.mkv"), [str(d / "Prog.srt")], lambda total, part, kind, why: got.append((total, part)))
-    parts = [p for _, p in got[1:]]
-    assert got[0][1] is None and parts[-1] == 1.0 and parts == sorted(parts) and len(parts) > 50
-    assert all(abs(t - 2700) < 1 for t, _ in got) and abs(parts[len(parts) // 2] - 0.5) < 0.05
+    check(str(d / "Prog.mkv"), [str(d / "Prog.srt")], lambda total, part, kind, why, compared: got.append((total, part, compared)))
+    parts, comparing = [p for _, p, c in got[1:] if c is None], [c for _, p, c in got if p == 1.0]
+    assert comparing[0] == 0 and comparing == sorted(comparing) and len(comparing) > 30 and got[-1][1] == 1.0
+    assert got[0][1] is None and 0.99 < parts[-1] < 1 and parts == sorted(parts) and len(parts) > 50
+    assert all(abs(t - 2700) < 1 for t, *_ in got) and abs(parts[len(parts) // 2] - 0.5) < 0.05
     st = Store(str(tmp_path))
     st.add({"/movies/a.mkv": (describe("/movies/a.mkv", "/movies"), 1, 1, "")})
     fid, row = st.take(True)["id"], lambda: st.db.execute("SELECT * FROM files").fetchone()
     assert row()["check_started_at"] and row()["progress"] is None
-    app.reporter(st, fid)(100.0, 1.0, "full")
-    assert (row()["duration_s"], row()["progress"]) == (100.0, 1.0) and row()["progress_at"]
+    report = app.reporter(st, fid)
+    report(100.0, 0.9, "full"), report(100.0, 1.0, "full", None, 0.0)
+    assert (row()["duration_s"], row()["progress"], row()["compared"]) == (100.0, 1.0, 0.0) and row()["progress_at"]
+    report(100.0, 1.0, "full", None, 0.1)                         # too soon after the last one to be worth writing
+    assert row()["compared"] == 0
     st = Store(str(tmp_path))                                     # stopped halfway and started again
     assert row()["status"] == "pending" and row()["progress"] is None and row()["check_started_at"] is None
     st.finish(st.take(True)["id"], dict(duration_s=100, status="in_sync", reason=None, message=None), [])
@@ -142,13 +146,15 @@ def test_quick_check(lib, tmp_path):
         return check(str(m), [str(write(tmp_path / "s.srt", srt(cues)))], lambda *a: got.append(a), True)
     cols, rows = run(subtitles(lines, 1))
     assert (cols["status"], cols["check_type"]) == ("in_sync", "quick") and abs(rows[0]["offset_s"]) < 0.25
-    assert {k for _, _, k, _ in got} == {"quick"} and got[0][1] is None and got[-1][1] > 0.99
+    assert {k for _, _, k, *_ in got} == {"quick"} and got[0][1] is None and got[-1][1] > 0.99
     cols, rows = run(subtitles(lines, 2, offset=2))
     assert (cols["reason"], cols["check_type"]) == ("offset", "quick") and abs(rows[0]["offset_s"] - 2) < 0.25
     cols, rows = run(subtitles(lines, 2, cuts=[(1400, 5)]))
     assert cols["reason"] == "jump" and abs(rows[0]["max_offset_s"] - 5) < 0.3
     cols, rows = run(subtitles(movie(8, 45)[1], 1))              # no clear answer: the whole file is read
-    assert (cols["reason"], cols["check_type"]) == ("no_match", "full") and got[-1] == (got[0][0], 1.0, "full", "unsure")
+    assert (cols["reason"], cols["check_type"]) == ("no_match", "full") and got[-1] == (got[0][0], 1.0, "full", "unsure", 1.0)
+    first = next(i for i, g in enumerate(got) if g[2] == "full")                 # the bar starts again for the full check
+    assert got[first][1] is None and got[first - 1][1] == 1.0 and got[first + 1][1] < 0.1 and got[first + 1][4] is None
     assert cols["full_reason"] == "unsure"
 
 

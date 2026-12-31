@@ -36,13 +36,17 @@ def site(tmp_path, monkeypatch):
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
-    def call(path, body=None, kind="application/json"):
+    def call(path, body=None, kind="application/json", raw=False):
         data = None if body is None else json.dumps(body).encode()
         req = urllib.request.Request(f"http://127.0.0.1:{httpd.server_port}{path}", data, {"Content-Type": kind})
         try:
             with urllib.request.urlopen(req) as r:
+                if raw:
+                    return r.status, r.headers, r.read().decode()
                 return r.status, json.load(r)
         except urllib.error.HTTPError as e:
+            if raw:
+                return e.code, e.headers, e.read().decode()
             return e.code, json.load(e)
     call.movies, call.root = str(movies), tmp_path
     yield call
@@ -201,6 +205,7 @@ def test_progress(site):
     got = site("/api/progress")[1]
     assert [(v["title"], v["progress"]) for v in got["checking"]] == [("Sample Movie 147", 0.43), ("Sample Movie 148", None)]
     assert "files" not in got and got["checking"] == site("/api/status")[1]["checking"]
+    assert got["checking"][0]["compared"] is None
     for c in ("progress", "progress_at", "check_started_at"):                        # an older results file
         db.execute(f"ALTER TABLE files DROP COLUMN {c}")
     db.commit()
@@ -271,6 +276,36 @@ def test_why_a_quick_check_became_full(site):
     db.executescript("DROP VIEW history; ALTER TABLE files ADD COLUMN full_reason TEXT; UPDATE files SET full_reason = 'embedded';"
                      + history.format(", full_reason"))
     assert reasons() == [{"embedded"}] * 3
+    db.close()
+
+
+def test_failures_file(site, monkeypatch):
+    import sqlite3
+    assert site("/api/failures", raw=True)[0] == 503               # no results yet
+    db = sqlite3.connect(server.DB_PATH)
+    sample.build().backup(db)
+    assert "SUBTITLE FIXES THAT DID NOT WORK (0) ==\nNone." in site("/api/failures", raw=True)[2]
+    (site.root / "config" / "bazarr-key").write_text("0123456789abcdef\n")
+    db.execute("CREATE TABLE history (id TEXT, at, action, path, sub_path, result, message, auto)")
+    said = "Odd answer 0123456789abcdef from http://me:pw123@host:1/x?apikey=zzz9&a=1 with X-API-KEY: qqq8 and password=hunter2"
+    for n, result in enumerate(("failed", "kept", "no_fix", "synced", "failed")):
+        db.execute("INSERT INTO history VALUES (?,?,?,?,?,?,?,0)", (f"s{n}", f"2026-01-0{n + 1}", "search" if n < 4 else "check",
+                                                                    "/m/Secret: Ä b.mkv", "/m/Ä b.srt", result, said))
+    db.commit()
+    code, headers, text = site("/api/failures", raw=True)
+    assert code == 200 and "attachment; filename=\"subcheckarr-failures-" in headers["Content-Disposition"]
+    for secret in ("0123456789abcdef", "pw123", "zzz9", "qqq8", "hunter2"):
+        assert secret not in text
+    parts = {p.split(" (")[0]: [json.loads(x) for x in p.splitlines()[1:] if x.startswith("{\"")] for p in text.split("\n== ")[1:]}
+    status = site("/api/status")[1]["libraries"]
+    for name, key in (("NEEDS ATTENTION", "needs_attention"), ("COULD NOT CHECK", "could_not_check")):
+        assert len(parts[name]) == sum(v["counts"][key] for v in status) > 0
+    assert parts["NEEDS ATTENTION"][0]["subtitles"][0]["offset_s"] and all(v["path"] and v["reason"] for v in parts["COULD NOT CHECK"])
+    fixes = parts["SUBTITLE FIXES THAT DID NOT WORK"]
+    assert [f["result"] for f in fixes] == ["no_fix", "kept", "failed"] and fixes[0]["path"] == "/m/Secret: Ä b.mkv"
+    import report
+    monkeypatch.setattr(report, "MOST", 2)
+    assert "the newest 2 of them listed" in site("/api/failures", raw=True)[2]
     db.close()
 
 

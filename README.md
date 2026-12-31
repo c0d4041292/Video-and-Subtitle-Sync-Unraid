@@ -21,7 +21,8 @@ timing is fine, and what is in sync. Under "Browse media" you can open your fold
 whole show straight away, ahead of the normal scan. Episodes of one show share a row that opens to list them. Behind
 the gear at the top right you can turn on compact lists, with one line for each row, pick
 light or dark colors, and choose how many videos are checked at the same time. "History", under "More", lists finished
-checks and every change made to a subtitle.
+checks and every change made to a subtitle. "Download
+failures" there gives one text file with every problem, for troubleshooting.
 
 ## Fix subtitles with Bazarr (optional)
 Add `--bazarr 6767` to the install command, with the port Bazarr has on this server, or give a full address such as
@@ -70,8 +71,16 @@ decides, so a wrong message can do no harm.
 Radarr and Sonarr must see the media under the same paths as this app: movies in `/movies`, shows in `/tv/<folder name>`. If
 they do not, the Settings page says so.
 
-## Update, or change a setting
-Run the same command again. With no folders given, it reuses the settings of the last install:
+## Update
+On Unraid's Docker page, press "Check for Updates". When Subcheckarr shows "apply update", click it. Settings and results are
+kept. A video that is being checked at that moment starts over.
+
+The install command sets this up, so an install from before this was added needs the command below once more. A few updates
+also change how the container itself is started; those need the command too, and their notes say so. The first time, the
+command also turns on "Autostart" on the Docker page, because Unraid starts only those containers after a restart of the server.
+
+## Change a setting
+Run the install command again. With no folders given, it reuses the settings of the last install:
 
     curl -fsSL https://raw.githubusercontent.com/c0d4041292/Video-and-Subtitle-Sync-Unraid/main/install.sh | bash
 
@@ -99,6 +108,9 @@ To check everything after a trial, add ` -s -- --all` to the end of that line. R
 | `--all` | | end the trial and check everything |
 
 A new threshold applies to files checked from then on.
+
+Change these with the command rather than with "Edit" on the Docker page: the command does not know about changes made
+there, and the next time it runs it puts its own settings back.
 
 ## Useful commands
     docker logs -f subcheckarr                                                 # follow along

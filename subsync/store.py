@@ -44,8 +44,9 @@ NEW_COLUMNS = {"kind": "TEXT NOT NULL DEFAULT 'movie'", "library": "TEXT", "seri
 NAME = ["title", *NEW_COLUMNS]
 STATE_COLUMNS = {"requested_at": "TEXT", "english_subtitles": "INTEGER", "rules": "INTEGER",
                  "check_started_at": "TEXT", "progress": "REAL", "progress_at": "TEXT",
-                 "check_type": "TEXT", "requested_type": "TEXT", "full_reason": "TEXT"}
-NO_PROGRESS = "check_started_at=NULL,progress=NULL,progress_at=NULL"
+                 "check_type": "TEXT", "requested_type": "TEXT", "full_reason": "TEXT",
+                 "compared": "REAL"}
+NO_PROGRESS = "check_started_at=NULL,progress=NULL,progress_at=NULL,compared=NULL"
 RULES = 5                                 # version of the checking rules, kept with each result
 # Which results each version may improve. They are checked again if they were made before it.
 CHANGED = {3: ("unclear", "jump"), 4: ("no_english_audio", "read_error"), 5: ("unclear",)}
@@ -191,17 +192,17 @@ class Store:
             r = self.db.execute("SELECT id, path FROM files WHERE status='pending' AND (requested_at IS NOT NULL OR ?) "
                                 "ORDER BY requested_at IS NULL, requested_at, path LIMIT 1", (scanning,)).fetchone()
             if r:
-                self.db.execute("UPDATE files SET status='checking',check_started_at=?,progress=NULL,progress_at=NULL,"
+                self.db.execute("UPDATE files SET status='checking',check_started_at=?,progress=NULL,progress_at=NULL,compared=NULL,"
                                 "full_reason=NULL,check_type=coalesce(requested_type, ?),requested_type=NULL WHERE id=?",
                                 (now(), default, r["id"]))
                 r = self.db.execute("SELECT id, path, check_type FROM files WHERE id=?", (r["id"],)).fetchone()
             return r
 
-    def progress(self, fid, duration, fraction, kind, why=None):
+    def progress(self, fid, duration, fraction, kind, why=None, compared=None):
         with self.lock, self.db:
-            self.db.execute("UPDATE files SET duration_s=?,progress=?,progress_at=?,check_type=?,"
+            self.db.execute("UPDATE files SET duration_s=?,progress=?,progress_at=?,check_type=?,compared=?,"
                             "full_reason=coalesce(?, full_reason) WHERE id=? AND status='checking'",
-                            (duration, fraction, now(), kind, why, fid))
+                            (duration, fraction, now(), kind, compared, why, fid))
 
     def requested(self):
         with self.lock:
