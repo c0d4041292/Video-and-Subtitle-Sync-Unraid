@@ -23,7 +23,9 @@ PRAGMA user_version = 1;
 NEW_COLUMNS = {"kind": "TEXT NOT NULL DEFAULT 'movie'", "library": "TEXT", "series": "TEXT", "season": "INTEGER",
                "episode": "INTEGER", "episode_end": "INTEGER"}
 NAME = ["title", *NEW_COLUMNS]
-STATE_COLUMNS = {"requested_at": "TEXT", "english_subtitles": "INTEGER"}
+STATE_COLUMNS = {"requested_at": "TEXT", "english_subtitles": "INTEGER", "rules": "INTEGER"}
+RULES = 3                                 # version of the checking rules, kept with each result
+CHANGED = ("unclear", "jump")             # results that rules newer than the kept ones may improve
 SUBTITLE_COLUMNS = {"jump_at_s": "REAL"}
 
 
@@ -67,7 +69,8 @@ class Store:
                     continue
                 if [r[c] for c in NAME] != names:
                     self.db.execute(f"UPDATE files SET {','.join(c + '=?' for c in NAME)} WHERE id=?", (*names, r["id"]))
-                if (r["size_bytes"], r["mtime"], r["subs_signature"]) != (size, mtime, sig):
+                if (r["size_bytes"], r["mtime"], r["subs_signature"]) != (size, mtime, sig) or (
+                        r["reason"] in CHANGED and (r["rules"] or 0) < RULES):
                     self.db.execute("UPDATE files SET size_bytes=?,mtime=?,subs_signature=?,status='pending',"
                                     "reason=NULL,message=NULL WHERE id=?", (size, mtime, sig, r["id"]))
 
@@ -111,10 +114,10 @@ class Store:
             return self.db.execute("SELECT count(*) FROM files WHERE status='pending'").fetchone()[0]
 
     def finish(self, fid, cols, rows):
-        cols = {"english_subtitles": None, **cols, "checked_at": now(), "id": fid}
+        cols = {"english_subtitles": None, **cols, "checked_at": now(), "rules": RULES, "id": fid}
         with self.lock, self.db:
             self.db.execute("UPDATE files SET duration_s=:duration_s,status=:status,reason=:reason,message=:message,"
-                            "checked_at=:checked_at,english_subtitles=:english_subtitles,requested_at=NULL WHERE id=:id", cols)
+                            "checked_at=:checked_at,english_subtitles=:english_subtitles,requested_at=NULL,rules=:rules WHERE id=:id", cols)
             self.db.execute("DELETE FROM subtitles WHERE file_id=?", (fid,))
             for r in rows:
                 self.db.execute(f"INSERT INTO subtitles (file_id,{','.join(r)}) VALUES (?{',?' * len(r)})",

@@ -4,7 +4,7 @@ import re
 import tempfile
 
 from . import config, media
-from .align import align
+from .align import STEP, align
 
 
 def externals(path, only_video):
@@ -35,7 +35,7 @@ def externals(path, only_video):
     return found
 
 
-RULES = "2"                # raise when results from older versions should be checked again
+RULES = "2"                # raise to check everything again; store.RULES does so for some results only
 
 
 def signature(subs):
@@ -102,14 +102,21 @@ def judge(speech, cues, row):
     if abs(r.max_offset_s) <= config.THRESHOLD_S:
         return dict(row, status="in_sync")
     row["status"] = "needs_attention"
+    speed = r.drift_s / (len(speech) * STEP)
+    if r.kind == "drift" and abs(speed) >= 0.02:
+        return dict(row, reason="drift", message=f"The subtitles run {abs(speed):.1%} too {'slow' if speed > 0 else 'fast'}"
+                    f", so they drift further off all the way through. At worst they are {_secs(r.max_offset_s)} "
+                    f"{_side(r.max_offset_s)}.")
     if r.kind == "drift":
         return dict(row, reason="drift", message=f"The timing drifts by {_secs(r.drift_s)} from start to end. At its "
                     f"worst the subtitles are {_secs(r.max_offset_s)} {_side(r.max_offset_s)}.")
     if r.kind == "jump":
         row["jump_at_s"] = round(r.jump_at_s)
         at = f"{int(r.jump_at_s // 3600)}:{int(r.jump_at_s % 3600 // 60):02}"
-        return dict(row, reason="jump", message=f"The subtitles start {_state(r.before_s)}. Around {at} (h:mm) the "
-                    f"timing changes, and after that they are {_state(r.after_s)}.")
+        how = f"Around {at} (h:mm) the timing changes, and after that" if r.jumps == 1 else \
+            f"The timing changes {r.jumps} times, first around {at} (h:mm), and by the end"
+        return dict(row, reason="jump",
+                    message=f"The subtitles start {_state(r.before_s)}. {how} they are {_state(r.after_s)}.")
     return dict(row, reason="offset", message=f"The subtitles are {_secs(r.offset_s)} {_side(r.offset_s)}.")
 
 

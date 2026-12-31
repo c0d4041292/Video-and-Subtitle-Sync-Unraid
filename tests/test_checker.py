@@ -14,7 +14,8 @@ sys.path[:0] = [os.path.dirname(__file__), os.path.dirname(os.path.dirname(__fil
 from make_samples import movie, srt, subtitles
 from subsync import config, media
 from subsync import __main__ as app
-from subsync.check import _ext_tags, check, externals, summary
+from subsync.align import STEP, cue_signal
+from subsync.check import _ext_tags, check, externals, judge, summary
 from subsync.names import describe
 from subsync.store import SCHEMA, Store
 
@@ -330,6 +331,46 @@ def test_languages(tmp_path):
     en = write(tmp_path / "en.srt", line.format("Do you know what this is? I'm not going there with the others.") * 20)
     fr = write(tmp_path / "fr.srt", line.format("Tu sais ce que c'est? Je ne vais pas avec les autres, on est bien.") * 20)
     assert media.looks_english(str(en)) and not media.looks_english(str(fr))
+
+
+def fake_speech(seed=3, seconds=5400):
+    """Lines and a speech signal, without making audio."""
+    rng = np.random.default_rng(seed)
+    lines, t = [], 30.0
+    while t < seconds - 60:
+        d = rng.uniform(0.8, 4)
+        lines.append((t, t + d))
+        t += d + rng.exponential(2.5) + 0.2
+    return cue_signal(lines, int(seconds / STEP)), lines
+
+
+def test_unusual_stretch():
+    speech, lines = fake_speech()
+    r = judge(speech, [(a * 1.0863, b * 1.0863) for a, b in lines], dict(forced=0))
+    assert r["reason"] == "drift" and abs(r["drift_s"] - 0.0863 * 5400) < 5 and "8.6% too slow" in r["message"]
+    _, other = fake_speech(seed=4)
+    assert judge(speech, other, dict(forced=0))["reason"] == "unclear"
+
+
+def test_several_jumps():
+    speech, lines = fake_speech()
+    late = [(a + d, b + d) for a, b in lines for d in [10 * sum(a > x for x in (1500, 3000, 4000))]]
+    r = judge(speech, late, dict(forced=0))
+    assert r["reason"] == "jump" and "3 times, first around 0:2" in r["message"] and "start in sync" in r["message"]
+    assert "30." in r["message"] and abs(r["jump_at_s"] - 1500) < 250
+
+
+def test_new_rules_recheck_only_what_they_may_improve(tmp_path):
+    st = Store(str(tmp_path))
+    found = {f"/movies/{x}.mkv": (describe(f"/movies/{x}.mkv", "/movies"), 1, 1, "") for x in "abc"}
+    st.add(found)
+    for reason in ("unclear", "offset", None):
+        st.finish(st.take(True)["id"], dict(duration_s=1, status="x", reason=reason, message=None), [])
+    st.add(found)
+    assert st.pending() == 0
+    st.db.execute("UPDATE files SET rules=2")
+    st.add(found)
+    assert st.pending() == 1 and st.take(True)["path"] == "/movies/a.mkv"
 
 
 def test_two_english_subtitles_are_flagged():

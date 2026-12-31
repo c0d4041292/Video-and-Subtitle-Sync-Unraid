@@ -12,8 +12,11 @@ WINDOW_MIN_S, WINDOW_MAX_S, WINDOWS = 150.0, 480.0, 6
 # Subtitles made for one frame rate and played at another.
 _F = 24000 / 1001
 RATIOS = sorted({1.0, 25 / _F, _F / 25, 24 / _F, _F / 24, 25 / 24, 24 / 25})
+# Any other stretch, such as a frame rate fix applied twice. Slower, so only tried when nothing else fits.
+STRETCHES = [1.0, *np.arange(0.88, 1.12, 0.002)]
 JUMP_COST, SLOPE_COST = 5.0, 3.0
-RELIABLE_Z = 4.5
+RELIABLE_Z = 4.5              # enough to measure an offset from
+SUPPORT_Z = 2.0               # enough to agree with the neighbours
 
 
 @dataclass
@@ -24,9 +27,10 @@ class Result:
     confidence: float
     kind: str                 # 'steady' | 'drift' | 'jump'
     points: list              # (time, offset, z) per window
-    jump_at_s: float | None = None
-    before_s: float = 0.0     # typical offset before and after a jump
+    jump_at_s: float | None = None     # the first one
+    before_s: float = 0.0     # typical offset before the first jump and after the last
     after_s: float = 0.0
+    jumps: int = 0
     gap: bool = False         # a long stretch with lines in it did not match
 
 
@@ -97,10 +101,10 @@ def _score(sp, cues, n, ratio, max_lag):
     return score, path, z, centres
 
 
-def _search(sp, cues, n, max_lag):
+def _search(sp, cues, n, max_lag, ratios=RATIOS):
     """Best (ratio, score details). Another speed must be clearly better before it beats "same speed"."""
     best = None
-    for r in RATIOS:
+    for r in ratios:
         got = _score(sp, cues, n, r, max_lag)
         rank = got[0] - (0 if r == 1 else 1.0)
         if best is None or rank > best[0]:
@@ -109,19 +113,28 @@ def _search(sp, cues, n, max_lag):
 
 
 def align(speech, cues, max_offset_s=120.0, bias_s=0.0):
+    r = _align(speech, cues, max_offset_s, bias_s, RATIOS)
+    if r.confidence < 0.2:
+        wide = _align(speech, cues, max_offset_s, bias_s, STRETCHES)
+        if wide.confidence >= 0.4:                # a wider search needs a clearer answer
+            return wide
+    return r
+
+
+def _align(speech, cues, max_offset_s, bias_s, ratios):
     """speech: speech probability per STEP. cues: [(start, end)] in seconds."""
     n = len(speech)
     duration = n * STEP
     max_lag = int(max_offset_s / STEP)
     sp = _highpass(np.asarray(speech, np.float32))
-    ratio, (score, path, z, centres) = _search(sp, cues, n, max_lag)
+    ratio, (score, path, z, centres) = _search(sp, cues, n, max_lag, ratios)
 
     # The same search on subtitles that cannot match shows what chance looks like.
     end = max(b for _, b in cues)
     decoys = [[(end - b, end - a) for a, b in cues]]
-    for f in (1 / 3, 1 / 2, 2 / 3):
+    for f in (1 / 3, 1 / 2, 2 / 3) if ratios is RATIOS else (1 / 2,):
         decoys.append([((a + f * duration) % duration, (a + f * duration) % duration + b - a) for a, b in cues])
-    chance = max(_search(sp, d, n, max_lag)[1][0] for d in decoys)
+    chance = max(_search(sp, d, n, max_lag, ratios)[1][0] for d in decoys)
 
     zs = z[np.arange(len(path)), path]
     lags = (path - max_lag) * STEP
@@ -133,7 +146,8 @@ def align(speech, cues, max_offset_s=120.0, bias_s=0.0):
     starts = np.array([a * ratio for a, _ in cues]) - bias_s
     half = np.gradient(centres).max() if len(centres) > 1 else duration / 2
     run = longest = 0
-    for t, lag, ok in zip(centres, lags, good):
+    # Hard-to-hear stretches score lower, but a match at the same offset as the rest still counts as support.
+    for t, lag, ok in zip(centres, lags, zs >= SUPPORT_Z):
         busy = np.sum(np.abs(starts - lag - t) < half) >= 8
         run = 0 if ok else run + busy         # quiet stretches neither count nor reset
         longest = max(longest, run)
@@ -154,16 +168,17 @@ def align(speech, cues, max_offset_s=120.0, bias_s=0.0):
     resid = o - (slope * t + icpt)
 
     kind, worst = "steady", typical
-    at, before, after = None, 0.0, 0.0
+    at, before, after, jumps = None, 0.0, 0.0, 0
     # Steady steps: neighbours agree with each other but not with one straight line.
     flat = np.abs(o - typical)
     if np.sum(np.abs(resid) > 0.4) >= 2 and _has_step(o - slope * t if ratio != 1 else o):
         kind = "jump"
         worst = float(o[np.abs(o).argmax()])
         drift = float(np.median(o[-2:]) - np.median(o[:2]))
-        k = int(np.abs(np.diff(o)).argmax()) + 1
-        at = float((t[k - 1] + t[k]) / 2)
-        before, after = float(np.median(o[:k])), float(np.median(o[k:]))
+        ks = [int(k) + 1 for k in np.flatnonzero(np.abs(np.diff(o)) > 0.4)]
+        ks = [k for i, k in enumerate(ks) if i == 0 or k - ks[i - 1] > 1]       # one mixed window is not a change
+        at, jumps = float((t[ks[0] - 1] + t[ks[0]]) / 2), len(ks)
+        before, after = float(np.median(o[:ks[0]])), float(np.median(o[ks[-1]:]))
     elif abs(drift) >= 0.3 and np.median(np.abs(resid)) < 0.5 * max(np.median(flat), 0.05):
         kind = "drift"
         ends = (icpt, icpt + drift)
@@ -171,9 +186,9 @@ def align(speech, cues, max_offset_s=120.0, bias_s=0.0):
         typical = icpt + drift / 2
     else:
         drift = 0.0 if abs(drift) < 0.3 else drift
-    if abs(worst) > max_offset_s + 0.05 * duration:
+    if abs(worst) > max_offset_s + (abs(1 / ratio - 1) + 0.01) * duration:
         confidence = 0.0                      # beyond anything that was searched for
-    return Result(typical, float(drift), float(worst), confidence, kind, points, at, before, after, gap)
+    return Result(typical, float(drift), float(worst), confidence, kind, points, at, before, after, jumps, gap)
 
 
 def _has_step(o):
