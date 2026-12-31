@@ -4,6 +4,8 @@ import sqlite3
 import threading
 from datetime import datetime, timezone
 
+from .check import summary
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scan (id INTEGER PRIMARY KEY CHECK (id = 1), state TEXT NOT NULL, started_at TEXT,
   finished_at TEXT, heartbeat_at TEXT, next_scan_at TEXT, message TEXT);
@@ -72,6 +74,15 @@ class Store:
                         self.db.execute(f"ALTER TABLE {table} ADD COLUMN {c} {kind}")
             self.db.execute(f"UPDATE files SET {NO_PROGRESS}")
             self.db.execute("UPDATE files SET status='pending' WHERE status='checking'")
+            self._convert()
+
+    def _convert(self):
+        """Extra subtitles used to count as needs_attention. Their subtitle rows hold all it takes to sort them again."""
+        for f in self.db.execute("SELECT id FROM files WHERE status='needs_attention' AND reason='multiple_subtitles'").fetchall():
+            rows = self.db.execute("SELECT * FROM subtitles WHERE file_id=? ORDER BY id", (f["id"],)).fetchall()
+            if rows:
+                self.db.execute("UPDATE files SET status=:status,reason=:reason,message=:message WHERE id=:id",
+                                {**summary(rows), "id": f["id"]})
 
     def scan(self, **kw):
         kw["heartbeat_at"] = now()
