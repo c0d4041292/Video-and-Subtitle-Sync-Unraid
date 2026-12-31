@@ -59,7 +59,7 @@ To check everything after a trial, add ` -s -- --all` to the end of that line. R
 | `--tv FOLDER` | | TV or anime folder; repeat for more. To change folders, give all of them again |
 | `--data FOLDER` | `/mnt/user/appdata/subcheckarr` | where results are kept; if you change it, give it every time |
 | `--port N` | 8585 | port of the web page |
-| `--workers N` | 1 | videos checked at once; more means more disks busy |
+| `--workers N` | 1 | videos checked at once, up to 4; more means more disks busy. The settings page wins over this |
 | `--threshold N` | 0.6 | an offset larger than this many seconds needs attention |
 | `--hours N` | 24 | how often to look for new or changed files |
 | `--skip NAME` | none | leave out a library by its folder name, for example `--skip Anime`; `--skip ""` brings it back |
