@@ -1,4 +1,5 @@
 """The results file. Layout: sync-results-format.md, version 1."""
+import json
 import os
 import sqlite3
 import threading
@@ -256,11 +257,21 @@ class Store:
         with self.lock:
             return self.db.execute("SELECT * FROM replacements WHERE state=? ORDER BY id LIMIT 1", (state,)).fetchone()
 
-    def update_replacement(self, rid, **kw):
+    def update_replacement(self, rid, then_sync=None, **kw):
+        """then_sync: a subtitle of the same video to sync next. Added in the same step, so that a restart cannot lose it."""
         if kw.get("state") == "done":
             kw["finished_at"] = now()
         with self.lock, self.db:
+            if then_sync:
+                self.db.execute("INSERT INTO replacements (path,sub_path,state,requested_at,action,auto) "
+                                "SELECT path,?,'waiting',?,'sync',1 FROM replacements WHERE id=?", (then_sync, now(), rid))
             self.db.execute(f"UPDATE replacements SET {','.join(k + '=:' + k for k in kw)} WHERE id=:id", {**kw, "id": rid})
+
+    def unsyncable(self, path):
+        """The timing of subtitles that could not be synced with this video before."""
+        with self.lock:
+            return {t for r in self.db.execute("SELECT seen FROM replacements WHERE path=? AND result='no_fix'", (path,))
+                    for t in json.loads(r["seen"] or "[]")}
 
     def undo(self, rid):
         with self.lock:
@@ -270,7 +281,7 @@ class Store:
         """Subtitles that an automatic search could help, with the earlier work on each video. Longest waiting first."""
         with self.lock:
             done = {}
-            for r in self.db.execute("SELECT path, sub_path, state, seen FROM replacements"):
+            for r in self.db.execute("SELECT path, sub_path, state, seen, action, result, auto FROM replacements"):
                 done.setdefault(r["path"], []).append(r)
             return [(r, done.get(r["path"], [])) for r in self.db.execute(
                 "SELECT f.path, f.subs_signature, s.sub_path FROM subtitles s JOIN files f ON f.id=s.file_id "
@@ -279,7 +290,8 @@ class Store:
 
     def recent_auto(self, since):
         with self.lock:
-            return [r[0] for r in self.db.execute("SELECT requested_at FROM replacements WHERE auto AND requested_at>? "
+            return [r[0] for r in self.db.execute("SELECT requested_at FROM replacements WHERE auto AND action='search' AND "
+                                                  "requested_at>? "
                                                   "ORDER BY requested_at", (since,))]
 
     def auto_state(self, waiting, next_at):

@@ -31,13 +31,17 @@ data folder, readable only by the container, and is never sent to the page.
 This works on `.srt` files next to the video that Bazarr knows about, one at a time. A copy of the subtitle is always
 saved first, in the data folder under `replaced`.
 
-**Find another subtitle** is a button on subtitles that are not in sync. With `--auto-search 10` it also runs by itself for
-subtitles that need attention: up to 10 a day here, at least 10 minutes apart, because subtitle sites limit downloads. The
-same subtitle is not searched for twice. Bazarr deletes the subtitle, puts that download on its blacklist and searches again; if it did not download the subtitle
-itself, it only searches. What it finds is compared with the speech, and up to two more are tried (one more when
-automatic). The best one is kept. If none is clearly better than the old one, the old one is put back.
+**Find another subtitle** is a button on subtitles that are not in sync. It can also run by itself for subtitles that need
+attention: choose how many videos a day under Settings, or with `--auto-search N`. They are spread over the day, and the
+same subtitle is not searched for twice. Bazarr deletes the subtitle, puts that download on its blacklist and searches
+again; if it did not download the subtitle itself, it only searches. What it finds is compared with the speech, and up to
+two more are tried. The best one is kept. If none is clearly better than the old one, the old one is put back.
 
-**Sync SRT** appears when a search did not find one that is in sync. It shifts, stretches or cuts the times to match the
+OpenSubtitles.com allows 20 downloads a day with a free account and 1,000 with VIP. One video can use 3, so choose about 6
+videos a day with a free account and about 300 with VIP. Bazarr's own downloads count toward the same limit.
+
+**Sync SRT** runs by itself after every search that did not end with a subtitle in sync, on the one that is then in place.
+The button is there to run it again, or for searches from before this was automatic. It shifts, stretches or cuts the times to match the
 speech, and saves the file only if the result is in sync. Lines from a scene that the video does not have may be left out.
 
 **Delete SRT** appears when a sync did not work. Bazarr also rejects its last download, so that it does not come straight
@@ -71,7 +75,7 @@ To check everything after a trial, add ` -s -- --all` to the end of that line. R
 | `--hours N` | 24 | how often to look for new or changed files |
 | `--skip NAME` | none | leave out a library by its folder name, for example `--skip Anime`; `--skip ""` brings it back |
 | `--bazarr PORT` | none | turn on the "Find another subtitle" button; `--bazarr ""` turns it off |
-| `--auto-search N` | 0 | automatic searches in 24 hours, when Bazarr is set up; 0 leaves only the button |
+| `--auto-search N` | 0 | automatic searches in 24 hours, when Bazarr is set up, up to 1000; 0 leaves only the button. The settings page wins over this |
 | `--trial` | | check about 20 random videos; an existing trial list is kept |
 | `--trial-size N` | | start a new trial with N random videos that have no result yet; earlier results are kept |
 | `--also NAME` | | add a video to the trial, by any part of its folder or file name |
