@@ -205,6 +205,24 @@ def test_replace_request(site, monkeypatch):
             f.unlink()
     settings.unlink()
 
+    # A video without subtitles has no subtitle to name.
+    find = {"path": path, "sub_path": "", "action": "find"}
+    assert site("/api/replace", find)[0] == 409 and site("/api/replace", {**find, "action": "search"})[0] == 400
+    assert site("/api/replace", {**ask, "action": "find"})[0] == 400
+    was = db.execute("SELECT status, reason FROM files WHERE id=1").fetchone()
+    db.execute("UPDATE files SET status='could_not_check', reason='no_subtitles' WHERE id=1")
+    db.commit()
+    assert site("/api/replace", find) == (200, {"replace_waiting": [path]})
+    assert [json.loads(f.read_text()) for f in waiting.iterdir()] == [find]
+    for f in waiting.iterdir():
+        f.unlink()
+    db.execute("INSERT INTO replacements (path,sub_path,state,action,result,seen,now_path) VALUES (?,'','done','find','found','[]',?)",
+               (path, sub))
+    db.commit()
+    server._cached.clear()
+    assert site("/api/status")[1]["offers"] == {}                     # finding one says nothing about its timing
+    db.execute("DELETE FROM replacements")
+    db.execute("UPDATE files SET status=?, reason=? WHERE id=1", tuple(was))
     db.execute("UPDATE subtitles SET status='in_sync' WHERE file_id=1")
     db.commit()
     db.close()
@@ -230,11 +248,11 @@ def test_progress(site):
 def test_settings(site):
     chosen = site.root / "config" / "settings.json"
     start = {"default_check": "full", "compact": False, "theme": "system", "videos_at_once": 1, "scan_order": "path", "auto_searches": 0,
-             "fix_order": "search_first"}
+             "fix_order": "search_first", "find_missing": False}
     assert site("/api/status")[1]["settings"] == start
     picked = {}
     for name, value in (("default_check", "quick"), ("compact", True), ("theme", "dark"), ("videos_at_once", 3), ("scan_order", "runtime_long"), ("auto_searches", 300),
-                        ("fix_order", "sync_first")):
+                        ("fix_order", "sync_first"), ("find_missing", True)):
         picked[name] = value
         assert site("/api/settings", {"name": name, "value": value}) == (200, {"settings": {**start, **picked}})
         assert json.loads(chosen.read_text()) == picked and not list(chosen.parent.glob("*.tmp"))
@@ -242,7 +260,7 @@ def test_settings(site):
     for name, bad in (("default_check", ("other", None, ["quick"], {})), ("compact", ("yes", None, 1, [])),
                       ("theme", ("pink", None, '"><script>', ["dark"])), ("videos_at_once", (0, 5, -1, "2", 2.0, True, None)),
                       ("scan_order", ("size", None, ["path"], 1)),
-                      ("fix_order", ("other", None, True, [])), ("auto_searches", (-1, 1001, "300", 2.5, True, None)),
+                      ("find_missing", (1, "yes", None)), ("fix_order", ("other", None, True, [])), ("auto_searches", (-1, 1001, "300", 2.5, True, None)),
                       ("other", (1,)), (None, (1,)), (["theme"], ("dark",))):
         for value in bad:
             assert site("/api/settings", {"name": name, "value": value})[0] == 400, (name, value)

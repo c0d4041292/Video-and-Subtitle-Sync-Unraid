@@ -53,6 +53,10 @@ Under Settings you can turn the order around with **Sync first**. Subtitles that
 themselves, one after another, as long as automatic searches are not set to 0. A sync uses no downloads and does not count
 toward the daily number. Only a subtitle that cannot be synced, or that does not fit the speech anywhere, is searched for.
 
+**Find subtitle** is a button on videos that have no English subtitle. Under Settings, "Find subtitles for videos that have
+none" does the same by itself. Those searches come after the ones for subtitles that are out of sync, and share the daily
+number. What Bazarr finds is checked like any other subtitle.
+
 **Delete SRT** appears when a sync did not work. Bazarr also rejects its last download, so that it does not come straight
 back. It may download a different one, which is then checked.
 

@@ -192,6 +192,8 @@ def read_replacements(db):
     for r in db.execute(f"SELECT r.path, r.sub_path, r.result, {action} AS action, {now_path} AS now_path, {seen} AS seen, "
                         f"{stamp} AS stamp, f.subs_signature FROM replacements r JOIN files f ON f.path = r.path "
                         "WHERE r.state = 'done' AND r.result IS NOT 'failed' ORDER BY r.id"):   # failed says nothing
+        if r["action"] == "find":                 # says nothing about the timing of what was found
+            continue
         p, tried = r["now_path"] or r["sub_path"], set(json.loads(r["seen"] or "[]"))
         offer, unfixable = offers.get(p, (None, set()))[:2]
         if r["result"] == "deleted":
@@ -287,6 +289,9 @@ def read_subtitle(db, path, sub_path):
     start_reading(db)
     r = db.execute("SELECT s.status, s.forced FROM subtitles s JOIN files f ON f.id = s.file_id "
                    "WHERE f.path = ? AND s.sub_path = ?", (path, sub_path)).fetchone()
+    if not sub_path:                              # a video without any
+        r = db.execute("SELECT status, 0 AS forced FROM files WHERE path = ? AND status = 'could_not_check' "
+                       "AND reason IN ('no_subtitles', 'no_english_subtitles')", (path,)).fetchone()
     work = read_replacements(db)
     return r, [x["path"] for x in work["replacements"] if x["state"] != "done"], work["offers"].get(sub_path)
 

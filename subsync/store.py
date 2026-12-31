@@ -63,6 +63,7 @@ ACTION_COLUMNS = {"action": "TEXT NOT NULL DEFAULT 'search'", "auto": "INTEGER N
 SUBTITLE_COLUMNS = {"jump_at_s": "REAL"}
 
 
+NONE = ("no_subtitles", "no_english_subtitles")          # reasons that a subtitle could be found for
 MAX_REPLACEMENTS = 10                     # waiting at once
 
 
@@ -331,11 +332,15 @@ class Store:
             return True
 
     def add_replacement(self, path, sub_path, action="search", auto=False):
-        """Work on a subtitle. Ignored if some is under way for this video, or the subtitle is not in the results."""
+        """Work on a subtitle. Ignored if some is under way for this video, or the subtitle is not in the results.
+        'find' is for videos without one; its sub_path is empty."""
         with self.lock, self.db:
             active = [r["path"] for r in self.db.execute("SELECT path FROM replacements WHERE state!='done'")]
             known = self.db.execute("SELECT 1 FROM subtitles s JOIN files f ON f.id=s.file_id WHERE f.path=? AND "
                                     "s.sub_path=? AND NOT s.forced", (path, sub_path)).fetchone()
+            if action == "find":
+                known = not sub_path and self.db.execute("SELECT 1 FROM files WHERE path=? AND status='could_not_check' AND "
+                                                         "reason IN (?,?)", (path, *NONE)).fetchone()
             if not known or path in active or len(active) >= MAX_REPLACEMENTS:
                 return False
             self.db.execute("INSERT INTO replacements (path,sub_path,state,requested_at,action,auto) VALUES (?,?,'waiting',?,?,?)",
@@ -380,9 +385,20 @@ class Store:
                 "WHERE f.status='needs_attention' AND s.status='needs_attention' AND s.source='external' AND NOT s.forced "
                 "AND lower(s.sub_path) LIKE '%.srt' ORDER BY f.checked_at, s.id")]
 
+    def without_subtitles(self):
+        """Videos that have none in English, with the earlier work on each. Those that were never searched for first."""
+        with self.lock:
+            done = {}
+            for r in self.db.execute("SELECT path, state, seen, action, result, auto, finished_at FROM replacements"):
+                done.setdefault(r["path"], []).append(r)
+            found = [(r, done.get(r["path"], [])) for r in self.db.execute(
+                "SELECT path, '' AS sub_path FROM files WHERE status='could_not_check' AND reason IN (?,?) "
+                "ORDER BY checked_at, id", NONE)]
+            return sorted(found, key=lambda x: max((b["finished_at"] or "" for b in x[1] if b["action"] == "find"), default=""))
+
     def recent_auto(self, since):
         with self.lock:
-            return [r[0] for r in self.db.execute("SELECT requested_at FROM replacements WHERE auto AND action='search' AND "
+            return [r[0] for r in self.db.execute("SELECT requested_at FROM replacements WHERE auto AND action IN ('search','find') AND "
                                                   "requested_at>? "
                                                   "ORDER BY requested_at", (since,))]
 

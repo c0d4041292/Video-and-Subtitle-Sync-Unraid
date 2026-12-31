@@ -176,6 +176,7 @@ SETTINGS = {
     "videos_at_once": (min(whole(os.environ.get("WORKERS"), 1), MAX_AT_ONCE), lambda v: type(v) is int and 1 <= v <= MAX_AT_ONCE),
     "scan_order": ("path", lambda v: v in SCAN_ORDERS),
     "fix_order": ("search_first", lambda v: v in ("search_first", "sync_first")),
+    "find_missing": (False, lambda v: isinstance(v, bool)),
     "auto_searches": (min(whole(os.environ.get("AUTO_SEARCHES"), 0, 0), MAX_AUTO), lambda v: type(v) is int and 0 <= v <= MAX_AUTO),
 }
 _settings_lock = threading.Lock()
@@ -232,19 +233,23 @@ def can_replace():
 def request_replacement(path, sub_path, action, subtitle, active, offer):
     """subtitle: its row in the results, or None. active: videos the checker is already doing this for.
     offer: 'sync' or 'delete' if the page offers that for this subtitle, else None."""
-    if action not in ("search", "sync", "delete"):
+    if action not in ("search", "find", "sync", "delete"):
         raise BrowseError(400, "That is not something this page can do.")
-    if not isinstance(path, str) or not isinstance(sub_path, str) or not path or not sub_path:
+    if not isinstance(path, str) or not isinstance(sub_path, str) or not path or bool(sub_path) == (action == "find"):
         raise BrowseError(400, "No subtitle was given.")
     allowed(path)
-    allowed(sub_path)
+    if sub_path:
+        allowed(sub_path)
     if not can_replace():
         raise BrowseError(409, "Bazarr has not been set up yet.")
-    if not subtitle or subtitle["forced"] or not sub_path.lower().endswith(".srt"):
+    if action == "find":
+        if not subtitle:
+            raise BrowseError(409, "This video has subtitles by now, or was not checked yet. Reload the page.")
+    elif not subtitle or subtitle["forced"] or not sub_path.lower().endswith(".srt"):
         raise BrowseError(404, "That subtitle is not in the results, or cannot be replaced.")
     if subtitle["status"] == "in_sync":
         raise BrowseError(409, "That subtitle is in sync, so it will not be changed.")
-    if action != "search" and action != offer:
+    if action in ("sync", "delete") and action != offer:
         raise BrowseError(409, "That is not possible for this subtitle right now. Reload the page.")
     with _replace_lock:                           # so that two quick presses count once
         busy = set(active) | {d["path"] for d in left("replace-requests")}
