@@ -13,8 +13,10 @@ def describe(path, root):
     stem = os.path.splitext(os.path.basename(path))[0]
     library = "Movies" if root == "/movies" else os.path.basename(root) or root
     out = dict(kind="movie", library=library, series=None, season=None, episode=None, episode_end=None, title=stem)
+    m = re.match(r"(.+?\((?:19|20)\d\d\))(?=$|[ .\[{-])(?:.*?\{edition-([^}]+)\})?", stem)
+    movie = m and m[1] + (f" - {m[2]}" if m[2] else "")
     if "movie" in library.lower() or "film" in library.lower():
-        return out
+        return dict(out, title=movie or stem)
     parts = os.path.relpath(path, root).split(os.sep)
     series = parts[0] if len(parts) > 1 else stem
     out.update(kind="episode", series=series)

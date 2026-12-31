@@ -35,35 +35,51 @@ def wanted():
         return None
 
 
-def list_movies():
-    """Returns ({path: details}, folders that could not be trusted, message)."""
-    found, bad, only = {}, [], wanted()
-    for root in config.MEDIA_PATHS:
-        errors, videos_seen = [], 0
-        for d, dirs, names in os.walk(root, onerror=errors.append):
-            # At the top level a name like "Extras" is a show, not bonus material.
-            dirs[:] = sorted(x for x in dirs if not x.startswith(".") and (d == root or x.lower() not in EXTRAS))
-            videos = [n for n in sorted(names) if os.path.splitext(n)[1].lower() in VIDEO and not n.startswith(".")
-                      and not os.path.splitext(n)[0].lower().endswith(EXTRA_END)]
-            videos_seen += len(videos)
-            for n in videos:
-                p = os.path.join(d, n)
-                if only is not None and not any(x in p.lower() for x in only):
-                    continue
-                try:
-                    st = os.stat(p)
-                except OSError:
-                    continue
-                if time.time() - st.st_mtime < config.SETTLE_S:
-                    continue                      # may still be copying; the next scan takes it
-                sig = signature(externals(p, len(videos) == 1))
-                found[p] = (describe(p, root), st.st_size, st.st_mtime, sig)
-        if errors or not videos_seen:
+def is_video(name):
+    stem, ext = os.path.splitext(name)
+    return ext.lower() in VIDEO and not name.startswith(".") and not stem.lower().endswith(EXTRA_END)
+
+
+def roots():
+    return [r for r in config.MEDIA_PATHS if os.path.basename(r.rstrip("/")).lower() not in config.SKIP_LIBRARIES]
+
+
+def walk(top, root, errors):
+    """Yields (path, whether it is the only video in its folder)."""
+    for d, dirs, names in os.walk(top, onerror=errors.append):
+        # At the top level a name like "Extras" is a show, not bonus material.
+        dirs[:] = sorted(x for x in dirs if not x.startswith(".") and (d == root or x.lower() not in EXTRAS))
+        videos = [n for n in sorted(names) if is_video(n)]
+        for n in videos:
+            yield os.path.join(d, n), len(videos) == 1
+
+
+def details(path, root, alone):
+    st = os.stat(path)
+    return describe(path, root), st.st_size, st.st_mtime, signature(externals(path, alone))
+
+
+def list_videos():
+    """Returns ({path: details}, every video seen, folders that could not be trusted, message)."""
+    found, seen, bad, only = {}, set(), [], wanted()
+    for root in roots():
+        errors, before = [], len(seen)
+        for p, alone in walk(root, root, errors):
+            seen.add(p)
+            if only is not None and not any(x in p.lower() for x in only):
+                continue
+            try:
+                d = details(p, root, alone)
+            except OSError:
+                continue
+            if time.time() - d[2] >= config.SETTLE_S:       # newer ones may still be copying; the next scan takes them
+                found[p] = d
+        if errors or len(seen) == before:
             bad.append(root)
     msg = None
     if bad:
         msg = "No videos could be read in " + ", ".join(bad) + ". Check the media folder setting."
-    return found, bad, msg
+    return found, seen, bad, msg
 
 
 def trial(names):
@@ -71,8 +87,8 @@ def trial(names):
     target = os.path.join(config.CONFIG_DIR, "only.txt")
     lines = []
     if not wanted():
-        share = -(-20 // len(config.MEDIA_PATHS))
-        for root in config.MEDIA_PATHS:
+        share = -(-20 // max(1, len(roots())))
+        for root in roots():
             dirs = [e.path for e in os.scandir(root) if e.is_dir()] if os.path.isdir(root) else []
             random.shuffle(dirs)
             picked = 0
@@ -93,13 +109,10 @@ def trial(names):
 
 
 def one(store, fid, path):
-    if stop.is_set():
-        return
-    store.start(fid)
     t = time.time()
     try:
         folder = os.path.dirname(path)
-        alone = sum(os.path.splitext(n)[1].lower() in VIDEO for n in os.listdir(folder)) == 1
+        alone = sum(is_video(n) for n in os.listdir(folder)) == 1
         cols, rows = check(path, externals(path, alone))
     except Exception as e:                        # one bad file must not end the scan
         if stop.is_set():
@@ -111,18 +124,81 @@ def one(store, fid, path):
     log.info("%s: %s %s (%.0f s)", os.path.basename(path), cols["status"], cols["message"] or "", time.time() - t)
 
 
+def work(store, scanning):
+    """Check everything that is waiting. Requests that arrive meanwhile are taken next."""
+    def run():
+        while not stop.is_set() and (r := store.take(scanning)):
+            one(store, r["id"], r["path"])
+    with ThreadPoolExecutor(config.WORKERS) as ex:
+        for f in [ex.submit(run) for _ in range(config.WORKERS)]:
+            f.result()
+
+
 def scan(store):
     store.scan(state="listing", started_at=now(), finished_at=None, next_scan_at=None, message=None)
-    found, bad, msg = list_movies()
+    found, seen, bad, msg = list_videos()
     if msg:
         log.warning(msg)
+    store.add(found)
+    active = tuple(r.rstrip("/") + "/" for r in roots())
     # A folder that looks empty is probably not mounted, so its earlier results are kept.
-    store.sync_list(found, lambda p: any(p.startswith(b.rstrip("/") + "/") for b in bad))
-    todo = [r for r in store.pending() if r["path"] in found]
-    log.info("%d videos found, %d to check, %d at a time", len(found), len(todo), config.WORKERS)
+    unsure = tuple(b.rstrip("/") + "/" for b in bad)
+
+    def gone(r):
+        p = r["path"]
+        if not p.startswith(active):
+            return True
+        if p.startswith(unsure) or r["requested_at"]:
+            return False
+        return p not in seen or (p not in found and r["checked_at"] is None)
+    store.drop(gone)
+    log.info("%d videos found, %d to check, %d at a time", len(found), store.pending(), config.WORKERS)
     store.scan(state="checking", message=msg)
-    with ThreadPoolExecutor(config.WORKERS) as ex:
-        list(ex.map(lambda r: one(store, r["id"], r["path"]), todo))
+    work(store, True)
+
+
+def requests(store):
+    """Take in "check this now" files from the status page. Returns True if there was one."""
+    folder, got = os.path.join(config.CONFIG_DIR, "requests"), False
+    try:
+        names = sorted(n for n in os.listdir(folder) if n.endswith(".json"))
+    except FileNotFoundError:
+        return False
+    for n in names:
+        f = os.path.join(folder, n)
+        try:
+            with open(f, encoding="utf-8") as h:
+                path = os.path.normpath(json.load(h)["path"])
+            problem = accept(store, path)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            path, problem = n, f"A check request could not be read: {type(e).__name__}."
+        log.info("Requested: %s %s", path, problem or "")
+        store.request_note(problem)
+        os.unlink(f)
+        got = True
+    return got
+
+
+def accept(store, path):
+    root = next((r for r in roots() if (path + "/").startswith(r.rstrip("/") + "/")), None)
+    real = os.path.realpath(path)
+    if root is None or not (real + "/").startswith(os.path.realpath(root).rstrip("/") + "/"):
+        return f"{path} is not in a media folder that is being checked."
+    if os.path.isfile(path):
+        folder = os.path.dirname(path)
+        videos = [(path, sum(is_video(n) for n in os.listdir(folder)) == 1)] if is_video(path) else []
+    else:
+        videos = list(walk(path, root, []))
+    found = {}
+    for p, alone in videos:
+        try:
+            found[p] = details(p, root, alone)
+        except OSError:
+            continue
+    if not found:
+        return f"No videos to check were found in {path}."
+    store.add(found)
+    store.request(found)
 
 
 def main():
@@ -145,13 +221,27 @@ def main():
             store.scan()
     threading.Thread(target=beat, daemon=True).start()
 
+    def watch():
+        while not stop.wait(2):
+            try:
+                requests(store)
+            except Exception:                     # a full disk, for example; try again shortly
+                log.exception("Could not take in check requests")
+    threading.Thread(target=watch, daemon=True).start()
+
     def loop():
         while not stop.is_set():
             scan(store)
             again = config.SCAN_INTERVAL_H * 3600
-            store.scan(state="idle", finished_at=now(), next_scan_at=now(timedelta(seconds=again)) if again else None)
+            due = time.time() + again if again else float("inf")
+            done = dict(state="idle", next_scan_at=now(timedelta(seconds=again)) if again else None)
+            store.scan(finished_at=now(), **done)
             log.info("Scan finished")
-            stop.wait(again or None)
+            while time.time() < due and not stop.wait(2):
+                if store.requested():
+                    store.scan(state="checking")
+                    work(store, False)
+                    store.scan(**done)
     worker = threading.Thread(target=loop, daemon=True)
     worker.start()
     while worker.is_alive() and not stop.wait(1):

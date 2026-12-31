@@ -24,6 +24,9 @@ class Result:
     confidence: float
     kind: str                 # 'steady' | 'drift' | 'jump'
     points: list              # (time, offset, z) per window
+    jump_at_s: float | None = None
+    before_s: float = 0.0     # typical offset before and after a jump
+    after_s: float = 0.0
     gap: bool = False         # a long stretch with lines in it did not match
 
 
@@ -136,7 +139,7 @@ def align(speech, cues, max_offset_s=120.0, bias_s=0.0):
         longest = max(longest, run)
     gap = longest >= max(2, 0.2 * len(centres))
     if not good.any():
-        return Result(float(np.median(offs)), 0.0, float(np.median(offs)), 0.0, "steady", points)
+        return Result(float(np.median(offs)), 0.0, float(np.median(offs)), 0.0, "steady", points, gap=gap)
 
     t, o = centres[good], offs[good]
     typical = float(np.median(o))
@@ -151,12 +154,16 @@ def align(speech, cues, max_offset_s=120.0, bias_s=0.0):
     resid = o - (slope * t + icpt)
 
     kind, worst = "steady", typical
+    at, before, after = None, 0.0, 0.0
     # Steady steps: neighbours agree with each other but not with one straight line.
     flat = np.abs(o - typical)
     if np.sum(np.abs(resid) > 0.4) >= 2 and _has_step(o - slope * t if ratio != 1 else o):
         kind = "jump"
         worst = float(o[np.abs(o).argmax()])
         drift = float(np.median(o[-2:]) - np.median(o[:2]))
+        k = int(np.abs(np.diff(o)).argmax()) + 1
+        at = float((t[k - 1] + t[k]) / 2)
+        before, after = float(np.median(o[:k])), float(np.median(o[k:]))
     elif abs(drift) >= 0.3 and np.median(np.abs(resid)) < 0.5 * max(np.median(flat), 0.05):
         kind = "drift"
         ends = (icpt, icpt + drift)
@@ -166,7 +173,7 @@ def align(speech, cues, max_offset_s=120.0, bias_s=0.0):
         drift = 0.0 if abs(drift) < 0.3 else drift
     if abs(worst) > max_offset_s + 0.05 * duration:
         confidence = 0.0                      # beyond anything that was searched for
-    return Result(typical, float(drift), float(worst), confidence, kind, points, gap)
+    return Result(typical, float(drift), float(worst), confidence, kind, points, at, before, after, gap)
 
 
 def _has_step(o):
