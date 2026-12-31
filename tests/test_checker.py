@@ -148,7 +148,7 @@ def test_quick_check(lib, tmp_path):
     cols, rows = run(subtitles(lines, 2, cuts=[(1400, 5)]))
     assert cols["reason"] == "jump" and abs(rows[0]["max_offset_s"] - 5) < 0.3
     cols, rows = run(subtitles(movie(8, 45)[1], 1))              # no clear answer: the whole file is read
-    assert (cols["reason"], cols["check_type"]) == ("unclear", "full") and got[-1] == (got[0][0], 1.0, "full", "unsure")
+    assert (cols["reason"], cols["check_type"]) == ("no_match", "full") and got[-1] == (got[0][0], 1.0, "full", "unsure")
     assert cols["full_reason"] == "unsure"
 
 
@@ -227,6 +227,13 @@ def test_quick_check_of_subtitles_inside(lib, tmp_path):
     got = media.indexed_cues(m, tracks, tracks)
     assert got.keys() == want.keys() and all(np.allclose(got[k], want[k], atol=0.02) for k in want)
 
+    drawn = (tmp_path / "a.ass").read_text() + "".join(          # shapes that a translated sign is painted with
+        f"Dialogue: 0,0:0{n // 60}:{n % 60:02}.00,0:0{n // 60}:{n % 60:02}.50,Default,,0,0,0,,{{\\p1}}m 0 0 l 9 9{{\\p0}}\n" for n in range(200))
+    (tmp_path / "a.ass").write_text(drawn)
+    m = make("Drawn.mkv")
+    tracks = [s for s in media.probe(m)["streams"] if s["codec_type"] == "subtitle"]
+    assert len(media.indexed_cues(m, tracks, tracks)[tracks[2]["index"]]) == len(want[tracks[2]["index"]])
+
 
 def test_a_damaged_index_is_noticed(lib, tmp_path):
     d, wav, lines = lib
@@ -254,7 +261,7 @@ def test_wrong_subtitles_are_not_called_in_sync(lib):
     s = write(d / "w.srt", srt(subtitles(other, 1)))
     ff("-i", wav, "-c:a", "flac", d / "Wrong.mkv")
     _, rows = check(str(d / "Wrong.mkv"), [str(s)])
-    assert rows[0]["reason"] == "unclear"
+    assert rows[0]["reason"] == "no_match" and rows[0]["status"] == "needs_attention" and rows[0]["max_offset_s"] is None
 
 
 def test_episode_subtitles_are_not_mixed_up(tmp_path):
@@ -541,7 +548,44 @@ def test_unusual_stretch():
     r = judge(speech, [(a * 1.0863, b * 1.0863) for a, b in lines], dict(forced=0))
     assert r["reason"] == "drift" and abs(r["drift_s"] - 0.0863 * 5400) < 5 and "8.6% too slow" in r["message"]
     _, other = fake_speech(seed=4)
-    assert judge(speech, other, dict(forced=0))["reason"] == "unclear"
+    assert judge(speech, other, dict(forced=0))["reason"] == "no_match"
+
+
+def few_lines(seed=5):
+    """A film in which people hardly speak, and its subtitles, of which many are for things that are not speech."""
+    rng = np.random.default_rng(seed)
+    at = np.sort(rng.uniform(60, 5200, 150))
+    at = at[np.diff(at, prepend=0) > 4]
+    lines = [(a, a + rng.uniform(0.6, 2)) for a in at]
+    heard = [x for x in lines if rng.random() < 0.6]
+    return cue_signal(heard, int(5400 / STEP)), lines
+
+
+def test_little_dialogue():
+    speech, lines = few_lines()
+    moved = lambda by, since=0: [(a + by * (a > since), b + by * (a > since)) for a, b in lines]
+    assert np.mean(speech > 0.5) < 0.03
+    r = judge(speech, lines, dict(forced=0))
+    assert r["status"] == "in_sync" and abs(r["offset_s"]) < 0.3
+    r = judge(speech, moved(3), dict(forced=0))
+    assert r["reason"] == "offset" and abs(r["offset_s"] - 3) < 0.3
+    for since in (2000, 3000):
+        assert judge(speech, moved(4, since), dict(forced=0))["status"] != "in_sync"
+    assert judge(speech, few_lines(6)[1], dict(forced=0))["reason"] == "unclear"
+
+
+def test_subtitles_of_something_else():
+    """Said as a fact only where there is enough to go by, with the reason."""
+    speech, lines = fake_speech()
+    _, other = fake_speech(seed=4, seconds=6300)
+    r = judge(speech, other, dict(forced=0))
+    assert r["reason"] == "no_match" and "after the video ends" in r["message"]
+    r = judge(speech, [x for x in fake_speech(seed=4)[1] if x[0] < 2500], dict(forced=0))
+    assert r["reason"] == "no_match" and "stop after 41 min" in r["message"]
+    late = dict(judge(speech, [(a + 5, b + 5) for a, b in lines], dict(forced=0)))
+    assert summary([late, r])["reason"] == "no_match"                # the worse of the two
+    r = judge(np.zeros(len(speech), np.float32), other[:200], dict(forced=0))
+    assert r["reason"] == "unclear" and "Hardly any speech" in r["message"]
 
 
 def test_several_jumps():
@@ -560,9 +604,11 @@ def test_new_rules_recheck_only_what_they_may_improve(tmp_path):
         st.finish(st.take(True)["id"], dict(duration_s=1, status="x", reason=reason, message=None), [])
     st.add(found)
     assert st.pending() == 0
-    st.db.execute("UPDATE files SET rules=2")
-    st.add(found)
-    assert st.pending() == 1 and st.requested() and st.take(True)["path"] == "/movies/a.mkv"
+    for made_by in (2, 3, 4):
+        st.db.execute("UPDATE files SET rules=?, status='x', requested_at=NULL", (made_by,))
+        st.db.execute("UPDATE files SET reason='unclear' WHERE path LIKE '%a.mkv'")
+        st.add(found)
+        assert st.pending() == 1 and st.requested() and st.take(True)["path"] == "/movies/a.mkv"
 
 
 def test_foreign_language_results_move_at_start(tmp_path):

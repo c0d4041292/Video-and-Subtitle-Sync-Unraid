@@ -346,7 +346,7 @@ const isSample = new URLSearchParams(location.search).get("sample") === "1";
 const PROBLEM = {
   offset: "Constant shift", drift: "Gets steadily worse", jump: "Jumps partway through",
   no_subtitles: "No subtitles", no_audio: "No audio", too_few_lines: "Too few lines",
-  unclear: "No clear match", unsupported_subtitle: "Unsupported subtitles", read_error: "File could not be read",
+  unclear: "No clear match", no_match: "Does not match the speech", unsupported_subtitle: "Unsupported subtitles", read_error: "File could not be read",
   multiple_subtitles: "More than one English subtitle", no_english_subtitles: "No English subtitles",
   no_english_audio: "No English audio",
 };
@@ -448,7 +448,7 @@ function keepPlace(update) {
 }
 
 /* A file is listed by its worst subtitle: the one furthest from the audio. */
-const size = s => Math.abs(s.max_offset_s ?? s.offset_s ?? 0);
+const size = s => s.reason === "no_match" ? Infinity : Math.abs(s.max_offset_s ?? s.offset_s ?? 0);
 function worst(file) {
   const status = file.status === "extra_subtitles" ? "in_sync" : file.status;
   const same = file.subtitles.filter(s => s.status === status);

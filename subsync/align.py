@@ -19,6 +19,8 @@ STRETCHES = [1.0, *np.arange(0.88, 1.12, 0.002)]
 JUMP_COST, SLOPE_COST = 5.0, 3.0
 RELIABLE_Z = 4.5              # enough to measure an offset from
 SUPPORT_Z = 2.0               # enough to agree with the neighbours
+WHOLE_Z, WHOLE_MARGIN = 6.5, 1.7    # for the film as one piece; subtitles of other films reached 5.2 and 1.75, never both
+PART_Z, HEARD_S = 5.5, 25.0          # a part disagrees with this score, or with this much speech and no match
 
 
 @dataclass
@@ -104,8 +106,9 @@ def _curves(speech, cue, max_lag, plan):
         spreads.append(1.4826 * np.median(np.abs(r - med)))
         w = np.array([e - s for s, e in chunks[i:j]])
         centres.append(float(np.average([(s + e) / 2 for s, e in chunks[i:j]], weights=w)) * STEP)
-    # A window with hardly any lines has a tiny spread; do not let that inflate its score.
-    floor = max(0.5 * float(np.median(spreads)), 1e-6)
+    # A window with hardly any lines has a tiny spread; do not let that inflate its score. In a film with little dialogue
+    # most windows are like that, so the busy ones set the measure.
+    floor = max(0.5 * float(np.sqrt(np.mean(np.square(spreads)))), 1e-6)
     return np.array([c / max(s, floor) for c, s in zip(curves, spreads)]), np.array(centres)
 
 
@@ -162,11 +165,47 @@ def align(speech, cues, max_offset_s=120.0, bias_s=0.0, spans=None):
     """speech: speech probability per STEP. cues: [(start, end)] in seconds. spans: the parts that were listened to,
     if not all; an unsure answer is then left for a full check instead of being searched further."""
     r = _align(speech, cues, max_offset_s, bias_s, RATIOS, spans)
+    if (r.confidence < 0.2 or r.gap) and spans is None and (whole := _whole(speech, cues, max_offset_s, bias_s)):
+        return whole
     if r.confidence < 0.2 and spans is None:
         wide = _align(speech, cues, max_offset_s, bias_s, STRETCHES, spans)
         if wide.confidence >= 0.4:                # a wider search needs a clearer answer
             return wide
     return r
+
+
+def _whole(speech, cues, max_offset_s, bias_s):
+    """For films with little dialogue, where no single window holds enough: one offset for the whole film, or None.
+
+    Every part in which people are heard has to go along with it, so that a jump is not averaged away."""
+    speech = np.asarray(speech, np.float32)
+    n, max_lag = len(speech), int(max_offset_s / STEP)
+    chunks, _ = _windows([(0, n)])
+    ends = [e for _, e in chunks]
+    starts = [a / STEP for a, _ in cues]
+    cuts = [[np.quantile(starts, q) for q in (1 / 4, 1 / 2, 3 / 4)], [q * n for q in (1 / 4, 1 / 2, 3 / 4)]]
+    groups = [(0, len(chunks))]
+    for cut in cuts:                              # quarters of the lines, then quarters of the time
+        edges = [0, *(int(np.searchsorted(ends, c)) + 1 for c in cut), len(chunks)]
+        groups += [(a, b) for a, b in zip(edges, edges[1:]) if b > a]
+    z, centres = _curves(_highpass(speech), _highpass(cue_signal(cues, n)), max_lag, (chunks, groups))
+    whole, best = z[0], int(z[0].argmax())
+    far, near = int(3 / STEP), int(0.5 / STEP)
+    rest = np.concatenate([whole[:max(0, best - far)], whole[best + far:]])
+    if whole[best] < WHOLE_Z or whole[best] < WHOLE_MARGIN * rest.max():
+        return None
+    agree = 0
+    for part, (a, b) in zip(z[1:], groups[1:]):
+        here, top = part[max(0, best - near):best + near + 1].max(), part.max()
+        heard = float((speech[chunks[a][0]:chunks[b - 1][1]] > 0.5).sum()) * STEP
+        if here >= 0.8 * top and here >= RELIABLE_Z:
+            agree += 1
+        elif top >= PART_Z or heard > HEARD_S:    # it fits better elsewhere, or there is speech that does not fit
+            return None
+    if agree < 3:
+        return None
+    offset = (best - max_lag) * STEP - bias_s
+    return Result(offset, 0.0, offset, 0.4, "steady", [(float(centres[0]), offset, float(whole[best]))])
 
 
 def _align(speech, cues, max_offset_s, bias_s, ratios, spans=None):
