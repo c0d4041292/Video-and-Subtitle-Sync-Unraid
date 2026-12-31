@@ -1,6 +1,8 @@
 """python -m subsync            scan forever (what the container runs)
 python -m subsync check FILE  check one video and print the result, saving nothing
-python -m subsync trial NAME...  limit scans to about 20 random videos plus the names given"""
+python -m subsync trial [--size N] NAME...  limit scans to 20 random videos plus the names given;
+                              with --size, make a new list of N videos that have no result yet"""
+import argparse
 import json
 import logging
 import os
@@ -15,7 +17,7 @@ from datetime import timedelta
 from . import config
 from .check import check, externals, signature
 from .names import describe
-from .store import Store, now
+from .store import Store, known_paths, now
 
 log = logging.getLogger("subsync")
 VIDEO = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".wmv", ".webm"}
@@ -59,14 +61,16 @@ def details(path, root, alone):
     return describe(path, root), st.st_size, st.st_mtime, signature(externals(path, alone))
 
 
-def list_videos():
-    """Returns ({path: details}, every video seen, folders that could not be trusted, message)."""
+def list_videos(known=()):
+    """known: videos with a result, which stay included when only.txt limits the scan, so that changes are noticed.
+
+    Returns ({path: details}, every video seen, folders that could not be trusted, message)."""
     found, seen, bad, only = {}, set(), [], wanted()
     for root in roots():
         errors, before = [], len(seen)
         for p, alone in walk(root, root, errors):
             seen.add(p)
-            if only is not None and not any(x in p.lower() for x in only):
+            if only is not None and p not in known and not any(x in p.lower() for x in only):
                 continue
             try:
                 d = details(p, root, alone)
@@ -82,30 +86,36 @@ def list_videos():
     return found, seen, bad, msg
 
 
-def trial(names):
-    """Write only.txt: random picks from every media folder, each from a different movie or show, plus names."""
+def trial(names, size=None):
+    """Write only.txt: random picks spread over the media folders, each from a different movie or show, plus names.
+
+    With a size, a new list is made from videos that have no result yet. Without one, an existing list is kept."""
     target = os.path.join(config.CONFIG_DIR, "only.txt")
-    lines = []
-    if not wanted():
-        share = -(-20 // max(1, len(roots())))
-        for root in roots():
-            dirs = [e.path for e in os.scandir(root) if e.is_dir()] if os.path.isdir(root) else []
-            random.shuffle(dirs)
-            picked = 0
-            for d in dirs:
-                videos = [os.path.join(a, n) for a, sub, names_ in os.walk(d) for n in names_
-                          if os.path.splitext(n)[1].lower() in VIDEO
-                          and os.path.basename(a).lower() not in EXTRAS
-                          and not os.path.splitext(n)[0].lower().endswith(EXTRA_END)]
-                if videos:
-                    lines.append(random.choice(videos))
-                    picked += 1
-                if picked == share:
-                    break
-    with open(target, "a", encoding="utf-8") as f:
+    fresh, lines = size is not None, []
+    if fresh or not wanted():
+        size = size or 20
+        done = known_paths(config.CONFIG_DIR) if fresh else set()
+        picks = [picker(root, done) for root in roots()]
+        while picks and len(lines) < size:        # one from each folder in turn, until enough or none are left
+            for p in list(picks):
+                got = next(p, None)
+                if got is None:
+                    picks.remove(p)
+                elif len(lines) < size:
+                    lines.append(got)
+    with open(target, "w" if fresh else "a", encoding="utf-8") as f:
         f.writelines(x + "\n" for x in lines + names)
     print(open(target, encoding="utf-8").read(), end="")
     print("Restart the container to scan only these. Delete only.txt and restart to scan everything.")
+
+
+def picker(root, done):
+    dirs = [e.path for e in os.scandir(root) if e.is_dir()] if os.path.isdir(root) else []
+    random.shuffle(dirs)
+    for d in dirs:
+        videos = [p for p, _ in walk(d, root, []) if p not in done]
+        if videos:
+            yield random.choice(videos)
 
 
 def one(store, fid, path):
@@ -136,7 +146,7 @@ def work(store, scanning):
 
 def scan(store):
     store.scan(state="listing", started_at=now(), finished_at=None, next_scan_at=None, message=None)
-    found, seen, bad, msg = list_videos()
+    found, seen, bad, msg = list_videos(known_paths(config.CONFIG_DIR))
     if msg:
         log.warning(msg)
     store.add(found)
@@ -209,7 +219,11 @@ def main():
         print(json.dumps(dict(cols, subtitles=rows), indent=2))
         return
     if sys.argv[1:2] == ["trial"]:
-        return trial(sys.argv[2:])
+        args = argparse.ArgumentParser(prog="subsync trial")
+        args.add_argument("--size", type=int)
+        args.add_argument("names", nargs="*")
+        args = args.parse_args(sys.argv[2:])
+        return trial(args.names, args.size)
     if len(sys.argv) > 1:
         raise SystemExit(__doc__)
     for s in (signal.SIGTERM, signal.SIGINT):

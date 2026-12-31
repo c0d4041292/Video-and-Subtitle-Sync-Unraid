@@ -36,6 +36,7 @@ To check everything after a trial, add ` -s -- --all` to the end of that line. R
 | `--hours N` | 24 | how often to look for new or changed files |
 | `--skip NAME` | none | leave out a library by its folder name, for example `--skip Anime`; `--skip ""` brings it back |
 | `--trial` | | check about 20 random videos; an existing trial list is kept |
+| `--trial-size N` | | start a new trial with N random videos that have no result yet; earlier results are kept |
 | `--also NAME` | | add a video to the trial, by any part of its folder or file name |
 | `--all` | | end the trial and check everything |
 

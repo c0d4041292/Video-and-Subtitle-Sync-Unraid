@@ -34,6 +34,18 @@ def now(plus=None):
     return (t + plus if plus else t).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def known_paths(folder):
+    """Videos that already have a result. Empty if there is no results file yet."""
+    path = os.path.join(folder, "results.db")
+    if not os.path.exists(path):
+        return set()
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+    try:
+        return {r[0] for r in db.execute("SELECT path FROM files WHERE checked_at IS NOT NULL")}
+    finally:
+        db.close()
+
+
 class Store:
     def __init__(self, folder):
         os.makedirs(folder, exist_ok=True)

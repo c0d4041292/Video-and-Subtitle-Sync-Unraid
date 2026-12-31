@@ -6,7 +6,7 @@ main() {
   set -euo pipefail
   local image="${SUBSYNC_IMAGE:-ghcr.io/c0d4041292/video-and-subtitle-sync-unraid:latest}" name=subsync
   local data=/mnt/user/appdata/subsync port=8585 workers=1 threshold=0.6 hours=24 skip=""
-  local movies="" tv=() trial="" all="" also=() saved arg
+  local movies="" tv=() trial="" all="" also=() size=() saved arg
 
   # --data must be known first, because the settings of the last install are kept there.
   local prev=""
@@ -26,7 +26,7 @@ main() {
     case "$1" in
       --all) all=1; shift; continue ;;
       --trial) trial=1; shift; continue ;;
-      --movies|--tv|--data|--port|--workers|--threshold|--hours|--also|--skip)
+      --movies|--tv|--data|--port|--workers|--threshold|--hours|--also|--skip|--trial-size)
         [ $# -ge 2 ] || die "$1 needs a value." ;;
       *) die "Unknown option: $1" ;;
     esac
@@ -39,6 +39,8 @@ main() {
       --threshold) threshold="$2" ;;
       --hours) hours="$2" ;;
       --skip) skip="$2" ;;
+      --trial-size) [[ "$2" =~ ^[1-9][0-9]*$ ]] || die "--trial-size needs a whole number."
+        trial=1; size=(--size "$2") ;;
       --also) trial=1; also+=("$2") ;;
     esac
     shift 2
@@ -71,7 +73,7 @@ main() {
   if [ -n "$trial" ]; then
     # Done before the start, so that a full scan does not begin first.
     docker run --rm --user 99:100 --network none -e SKIP_LIBRARIES="$skip" -e MEDIA_PATHS="$(IFS=:; echo "${paths[*]}")" \
-      "${mounts[@]}" -v "$data:/config" "$image" python -m subsync trial "${also[@]}" >/dev/null \
+      "${mounts[@]}" -v "$data:/config" "$image" python -m subsync trial "${size[@]}" -- "${also[@]}" >/dev/null \
       || die "The trial list could not be made. Nothing was started."
   fi
 

@@ -183,6 +183,23 @@ def test_trial_list(tmp_path, monkeypatch, capsys):
     assert app.wanted() == got + ["another"]                      # the random picks stay
 
 
+def test_new_trial_of_a_given_size(small):
+    root, st, seen = small
+    (root / "config/only.txt").write_text("one/e1")
+    app.scan(st)
+    app.trial(["Extra"], 2)
+    got = app.wanted()
+    assert len(got) == 3 and got[-1] == "extra" and not any("one/e1" in x for x in got)     # none done before
+    assert len({x.split("/tv/")[1].split("/")[0] for x in got[:2]}) == 2                      # from both libraries
+    app.trial([], 50)
+    assert len(app.wanted()) == 3                                 # one for each show, however many were asked for
+    # A replaced file from an earlier trial is still noticed.
+    (root / "tv/Shows/One/e1.en.srt").write_text("x")
+    (root / "config/only.txt").write_text("nothing")
+    seen.clear(), app.scan(st)
+    assert seen == ["Shows/One/e1.mkv"]
+
+
 def test_text_parsing(tmp_path):
     t = ("1\r\n00:00:01,000 --> 00:00:02,500\r\n[door slams]\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\n"
          "<i>H\u00e9llo</i>\r\n\r\n3\r\n00:00:05,000 --> 00:00:06,000\r\n\u266a la la \u266a\r\n")
