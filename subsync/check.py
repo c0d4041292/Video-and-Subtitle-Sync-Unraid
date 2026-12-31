@@ -85,8 +85,8 @@ def _state(x):
     return "in sync" if abs(x) <= config.THRESHOLD_S else f"{_secs(x)} {_side(x)}"
 
 
-def judge(speech, cues, row, spans=None):
-    """Fill in the result columns of one subtitle row."""
+def judge(speech, cues, row, spans=None, tell=None):
+    """Fill in the result columns of one subtitle row. tell, if given, is called with the fraction that is done."""
     row.update(status="could_not_check", reason=None, message=None, offset_s=None, drift_s=None,
                max_offset_s=None, jump_at_s=None, confidence=None, confidence_level=None)
     if row.pop("unsupported", False):
@@ -94,7 +94,7 @@ def judge(speech, cues, row, spans=None):
     if len(cues) < config.MIN_CUES:
         what = "a forced track with" if row["forced"] else "only"
         return dict(row, reason="too_few_lines", message=f"This is {what} {len(cues)} spoken lines, too few to compare.")
-    r = align(speech, cues, config.MAX_OFFSET_S, spans=spans)
+    r = align(speech, cues, config.MAX_OFFSET_S, spans=spans, tell=tell)
     level = "high" if r.confidence >= 0.6 else "medium" if r.confidence >= 0.2 else "low"
     row.update(offset_s=round(r.offset_s, 2), drift_s=round(r.drift_s, 2), max_offset_s=round(r.max_offset_s, 2),
                confidence=round(r.confidence, 2), confidence_level=level)
@@ -147,6 +147,15 @@ def _unmatched(speech, cues, row, spans):
     return dict(row, status="needs_attention", reason="no_match", message=f"The subtitles do not fit the speech anywhere. {why}")
 
 
+def _judge_all(speech, pairs, spans, tell):
+    """tell is called with the fraction of all the comparing that is done."""
+    out = []
+    for i, (row, found) in enumerate(pairs):
+        tell(i / len(pairs))
+        out.append(judge(speech, found, row, spans, lambda x, i=i: tell((i + x) / len(pairs))))
+    return out
+
+
 def _embedded_rows(streams, cues):
     out = []
     for s in streams:
@@ -173,7 +182,7 @@ def _external_rows(external):
     return out
 
 
-def _quick(path, audio, external, inside, duration, report):
+def _quick(path, audio, external, inside, duration, report, compared):
     """Rows from listening to parts of the file and None, or None and why that did not settle it."""
     pairs = inside + _external_rows(external)
     enough = [found for _, found in pairs if len(found) >= config.MIN_CUES]
@@ -185,7 +194,7 @@ def _quick(path, audio, external, inside, duration, report):
             speech = media.read_parts(path, audio, spans, duration, tmp, report)
     except media.ReadError:
         return None, "no_parts"
-    rows = [judge(speech, found, row, spans) for row, found in pairs]
+    rows = _judge_all(speech, pairs, spans, compared)
     return (None, "unsure") if any(r["reason"] == "unclear" for r in rows) else (rows, None)
 
 
@@ -194,8 +203,8 @@ def check(path, subs, report=None, quick=False):
 
     quick reads only parts of the file. Subtitles inside the video are found through its index. It turns into a full check
     when there is no such index, or when the parts do not give a clear answer.
-    report, if given, is called with (length in seconds, fraction read, 'quick' or 'full', full_reason); the fraction is
-    None until audio arrives. full_reason says why a quick check became a full one: 'embedded' (subtitles inside the
+    report, if given, is called with (length in seconds, fraction read, 'quick' or 'full', full_reason, fraction
+    compared). The fraction read is None until audio arrives. The fraction compared is None until all of it is read. full_reason says why a quick check became a full one: 'embedded' (subtitles inside the
     video, and no index to find them with), 'unsure' (no clear answer from the parts), 'no_parts' (the file cannot be read in parts) or 'kept' (what was
     heard in an earlier full check is used again)."""
     info = media.probe(path)
@@ -220,9 +229,9 @@ def check(path, subs, report=None, quick=False):
         return dict(base, status="foreign_language", reason="no_english_audio",
                     message=f"This video has no English audio track. Its audio is marked as: {', '.join(marked)}."), []
 
-    def tell(part, kind="full"):
+    def tell(part, kind="full", compared=None):
         if report and duration:
-            report(duration, part, kind, base["full_reason"])
+            report(duration, part, kind, base["full_reason"], compared)
 
     first = float(info["format"].get("start_time") or 0)
     inside = media.indexed_cues(path, tracks, embedded, first) if embedded else {}
@@ -238,7 +247,8 @@ def check(path, subs, report=None, quick=False):
         base.update(check_type="full", full_reason="kept" if asked else None)
         quick = False
     if quick:
-        rows, why = _quick(path, audio, external, _embedded_rows(embedded, inside), duration, lambda s: tell(min(s / duration, 0.999), "quick"))
+        rows, why = _quick(path, audio, external, _embedded_rows(embedded, inside), duration, lambda s: tell(min(s / duration, 0.999), "quick"),
+                           lambda x: tell(1.0, "quick", x))
         if rows is not None:
             return none if not rows else dict(base, **summary(rows)), rows
         base.update(check_type="full", full_reason=why)
@@ -247,11 +257,11 @@ def check(path, subs, report=None, quick=False):
     if read:
         with tempfile.TemporaryDirectory(prefix="subsync-") as tmp:
             speech, cues = media.read(path, embedded if inside is None else [], audio, tmp, duration and (lambda s: tell(min(s / duration, 0.999))))
-    tell(1.0)
     if not complete(speech, duration):
         return dict(base, reason="read_error", message="The audio stops well before the end of the file."), []
 
-    rows = [judge(speech, found, row) for row, found in _embedded_rows(embedded, cues if inside is None else inside) + _external_rows(external)]
+    rows = _judge_all(speech, _embedded_rows(embedded, cues if inside is None else inside) + _external_rows(external), None,
+                      lambda x: tell(1.0, compared=x))
     if not rows:
         return none
     result = summary(rows)

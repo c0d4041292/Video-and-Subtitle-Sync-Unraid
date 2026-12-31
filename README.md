@@ -21,7 +21,8 @@ timing is fine, and what is in sync. Under "Browse media" you can open your fold
 whole show straight away, ahead of the normal scan. Episodes of one show share a row that opens to list them. Behind
 the gear at the top right you can turn on compact lists, with one line for each row, pick
 light or dark colors, and choose how many videos are checked at the same time. "History", under "More", lists finished
-checks and every change made to a subtitle.
+checks and every change made to a subtitle. "Download
+failures" there gives one text file with every problem, for troubleshooting.
 
 ## Fix subtitles with Bazarr (optional)
 Add `--bazarr 6767` to the install command, with the port Bazarr has on this server, or give a full address such as

@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 import media
+import report
 import sample
 
 HERE = Path(__file__).resolve().parent
@@ -30,7 +31,7 @@ STATUSES = ("pending", "checking", "in_sync", "extra_subtitles", "needs_attentio
 ADDED_COLUMNS = {"kind": "'movie'", "series": "NULL", "season": "NULL", "episode": "NULL",
                  "episode_end": "NULL", "library": "'Movies'", "requested_at": "NULL",
                  "check_started_at": "NULL", "progress": "NULL", "progress_at": "NULL",
-                 "check_type": "NULL", "full_reason": "NULL"}
+                 "check_type": "NULL", "full_reason": "NULL", "compared": "NULL"}
 
 
 class ResultsError(Exception):
@@ -61,6 +62,10 @@ def start_reading(db):
             f"The results use format version {version}, but this page reads version "
             f"{FORMAT_VERSION}. Update the status page.")
     db.execute("BEGIN")
+    return added_columns(db)
+
+
+def added_columns(db):
     present = {r["name"] for r in db.execute("PRAGMA table_info(files)")}
     return {c: c if c in present else default for c, default in ADDED_COLUMNS.items()}
 
@@ -114,7 +119,7 @@ def being_checked(db, col):
         "checking": [dict(r) for r in db.execute(
             f"SELECT id, title, duration_s, {col['check_started_at']} AS started_at, "
             f"{col['progress']} AS progress, {col['progress_at']} AS progress_at, {col['check_type']} AS check_type, "
-            f"{col['full_reason']} AS full_reason "
+            f"{col['full_reason']} AS full_reason, {col['compared']} AS compared "
             "FROM files WHERE status = 'checking' ORDER BY id")],
         "last_checked": db.execute("SELECT MAX(checked_at) FROM files").fetchone()[0],
     }
@@ -231,6 +236,34 @@ def history_payload(query):
             return load_live(lambda db: read_history(db, kind, find, offset))
     except (ResultsError, sqlite3.Error, OSError):
         raise media.BrowseError(503, "The history could not be read just now. Try again in a moment.")
+
+
+FAILED_FIXES = ("failed", "no_fix", "kept")
+
+
+def read_failures(db):
+    """Everything for the troubleshooting file, from one moment."""
+    results = read_results(db)
+    col = added_columns(db)
+    files = {s: files_with(db, col, (s,)) for s in report.STATUS}
+    fixes, total = [], 0
+    if has_table(db, "history"):
+        which = f"FROM history h LEFT JOIN files f ON f.path = h.path WHERE h.action != 'check' AND h.result IN ({','.join('?' * len(FAILED_FIXES))})"
+        total = db.execute("SELECT COUNT(*) " + which, FAILED_FIXES).fetchone()[0]
+        fixes = [dict(r) for r in db.execute(
+            "SELECT h.at, h.action, h.auto, h.result, f.title, h.path, h.sub_path, h.message " + which
+            + " ORDER BY h.at DESC, h.id DESC LIMIT ?", (*FAILED_FIXES, report.MOST))]
+    return results, files, fixes, total
+
+
+def failures():
+    now = datetime.now(timezone.utc)
+    try:
+        with _read_lock:
+            found = load_live(read_failures)
+    except (ResultsError, sqlite3.Error, OSError):
+        raise media.BrowseError(503, "The results could not be read just now. Try again in a moment.")
+    return f"subcheckarr-failures-{now:%Y-%m-%d}.txt", report.build(f"{now:%Y-%m-%d %H:%M} UTC", *found)
 
 
 def read_subtitle(db, path, sub_path):
@@ -389,6 +422,12 @@ class Handler(BaseHTTPRequestHandler):
             self.reply_or_error(lambda: browse_payload(query.get("path", ""), query.get("results") == "1"))
         elif url.path == "/api/history":
             self.reply_or_error(lambda: history_payload(query))
+        elif url.path == "/api/failures":
+            try:
+                name, text = failures()
+            except media.BrowseError as e:
+                return self.reply(e.code, "text/plain; charset=utf-8", str(e).encode())
+            self.reply(200, "text/plain; charset=utf-8", text.encode("utf-8", "replace"), name)
         elif url.path == "/healthz":
             self.reply(200, "text/plain", b"ok")
         else:
@@ -423,7 +462,7 @@ class Handler(BaseHTTPRequestHandler):
     def reply_json(self, code, payload):
         self.reply(code, "application/json", json.dumps(payload).encode())
 
-    def reply(self, code, content_type, body):
+    def reply(self, code, content_type, body, save_as=None):
         packed = len(body) > 2000 and "gzip" in self.headers.get("Accept-Encoding", "")
         if packed:
             body = gzip.compress(body, 3)
@@ -431,6 +470,8 @@ class Handler(BaseHTTPRequestHandler):
         if packed:
             self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Type", content_type)
+        if save_as:
+            self.send_header("Content-Disposition", f'attachment; filename="{save_as}"')
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")

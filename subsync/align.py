@@ -150,25 +150,28 @@ def quick_spans(duration, last_line=None):
     return out
 
 
-def _search(sp, cues, n, max_lag, plan, ratios=RATIOS):
+def _search(sp, cues, n, max_lag, plan, ratios=RATIOS, step=lambda: None):
     """Best (ratio, score details). Another speed must be clearly better before it beats "same speed"."""
     best = None
     for r in ratios:
         got = _score(sp, cues, n, r, max_lag, plan)
+        step()
         rank = got[0] - (0 if r == 1 else 1.0)
         if best is None or rank > best[0]:
             best = (rank, r, got)
     return best[1], best[2]
 
 
-def align(speech, cues, max_offset_s=120.0, bias_s=0.0, spans=None):
+def align(speech, cues, max_offset_s=120.0, bias_s=0.0, spans=None, tell=None):
     """speech: speech probability per STEP. cues: [(start, end)] in seconds. spans: the parts that were listened to,
-    if not all; an unsure answer is then left for a full check instead of being searched further."""
-    r = _align(speech, cues, max_offset_s, bias_s, RATIOS, spans)
+    if not all; an unsure answer is then left for a full check instead of being searched further. tell, if given, is called
+    with the fraction of the work that is done. The wider search takes about ten times as long as the first."""
+    first = 1.0 if spans is not None else 0.1
+    r = _align(speech, cues, max_offset_s, bias_s, RATIOS, spans, tell and (lambda x: tell(first * x)))
     if (r.confidence < 0.2 or r.gap) and spans is None and (whole := _whole(speech, cues, max_offset_s, bias_s)):
         return whole
     if r.confidence < 0.2 and spans is None:
-        wide = _align(speech, cues, max_offset_s, bias_s, STRETCHES, spans)
+        wide = _align(speech, cues, max_offset_s, bias_s, STRETCHES, spans, tell and (lambda x: tell(first + (1 - first) * x)))
         if wide.confidence >= 0.4:                # a wider search needs a clearer answer
             return wide
     return r
@@ -208,7 +211,7 @@ def _whole(speech, cues, max_offset_s, bias_s):
     return Result(offset, 0.0, offset, 0.4, "steady", [(float(centres[0]), offset, float(whole[best]))])
 
 
-def _align(speech, cues, max_offset_s, bias_s, ratios, spans=None):
+def _align(speech, cues, max_offset_s, bias_s, ratios, spans=None, tell=None):
     n = len(speech)
     duration = n * STEP
     max_lag = int(max_offset_s / STEP)
@@ -220,14 +223,22 @@ def _align(speech, cues, max_offset_s, bias_s, ratios, spans=None):
             heard[a:b] = True
     plan = _windows(spans or [(0, n)])
     sp = _highpass(np.asarray(speech, np.float32), heard=heard)
-    ratio, (score, path, z, centres) = _search(sp, cues, n, max_lag, plan, ratios)
+    shifts = (1 / 3, 1 / 2, 2 / 3) if ratios is RATIOS else (1 / 2,)
+    done, total = 0, len(ratios) * (2 + len(shifts))
+
+    def step():
+        nonlocal done
+        done += 1
+        if tell:
+            tell(done / total)
+    ratio, (score, path, z, centres) = _search(sp, cues, n, max_lag, plan, ratios, step)
 
     # The same search on subtitles that cannot match shows what chance looks like.
     end = max(b for _, b in cues)
     decoys = [[(end - b, end - a) for a, b in cues]]
-    for f in (1 / 3, 1 / 2, 2 / 3) if ratios is RATIOS else (1 / 2,):
+    for f in shifts:
         decoys.append([((a + f * duration) % duration, (a + f * duration) % duration + b - a) for a, b in cues])
-    chance = max(_search(sp, d, n, max_lag, plan, ratios)[1][0] for d in decoys)
+    chance = max(_search(sp, d, n, max_lag, plan, ratios, step)[1][0] for d in decoys)
 
     zs = z[np.arange(len(path)), path]
     lags = (path - max_lag) * STEP

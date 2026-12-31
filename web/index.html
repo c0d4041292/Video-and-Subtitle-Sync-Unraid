@@ -11,7 +11,7 @@
   --page: #f3f4f4; --surface: #ffffff; --line: #dcdfdf; --hover: #f7f8f8;
   --ink: #191919; --ink-2: #5c6060;
   --good: #0aac23; --warn: #fbb315; --bad: #dc3c3d; --rest: #cfd3d3; --extra: #257de0; --foreign: #8d86a8;
-  --late: #dc3c3d; --early: #257de0; --focus: #257de0;
+  --focus: #257de0; --top: #262b36;
   --note: #fff5dc;
 }
 @media (prefers-color-scheme: dark) {
@@ -19,7 +19,7 @@
     color-scheme: dark;
     --page: #111212; --surface: #191919; --line: #333636; --hover: #202222;
     --ink: #efefef; --ink-2: #a3a8a8;
-    --rest: #474b4b; --late: #eb6263; --early: #338ced; --focus: #6aabf1;
+    --rest: #474b4b; --focus: #6aabf1; --top: #20242e;
     --note: #33290f;
   }
 }
@@ -27,7 +27,7 @@
   color-scheme: dark;
   --page: #111212; --surface: #191919; --line: #333636; --hover: #202222;
   --ink: #efefef; --ink-2: #a3a8a8;
-  --rest: #474b4b; --late: #eb6263; --early: #338ced; --focus: #6aabf1;
+  --rest: #474b4b; --focus: #6aabf1; --top: #20242e;
   --note: #33290f;
 }
 * { box-sizing: border-box; }
@@ -39,8 +39,11 @@ main { max-width: 1120px; margin: 0 auto; padding: 28px 20px 60px; }
 h1 { font-size: 20px; font-weight: 650; margin: 0; display: flex; align-items: center; gap: 10px; }
 .logo { width: 36px; height: 36px; flex: none; }
 p { margin: 0; }
-#gear { margin-left: auto; padding: 7px; display: flex; background: none; border: 1px solid transparent; border-radius: 6px; color: var(--ink-2); cursor: pointer; }
-#gear:hover, #gear[aria-pressed=true] { color: var(--ink); background: var(--surface); border-color: var(--line); }
+.top { position: sticky; top: 0; z-index: 3; background: var(--top); color: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / .25); }
+.top h1 { max-width: 1120px; margin: 0 auto; padding: 10px 20px; }
+#gear { margin-left: auto; padding: 7px; display: flex; background: none; border: 0; border-radius: 6px; color: #c6cbd6; cursor: pointer; }
+#gear:hover, #gear[aria-pressed=true] { color: #fff; background: rgb(255 255 255 / .14); }
+#gear:focus-visible { outline-color: #fff; }
 button, input, select { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .num { font-variant-numeric: tabular-nums; }
@@ -48,16 +51,20 @@ button, input, select { font: inherit; color: inherit; }
 
 .banner { padding: 10px 14px; border-radius: 6px; background: var(--note); margin-bottom: 16px; }
 .banner strong { font-weight: 650; }
-.banner a, #scan a { color: inherit; }
+.banner a, #waiting a { color: inherit; }
 
-header { margin-bottom: 24px; }
-#scan { color: var(--ink-2); margin-top: 2px; }
+#waiting, #scan { color: var(--ink-2); }
 
 .progress { margin-bottom: 36px; }
 .headline { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .headline b { font-size: 52px; line-height: 1.1; font-weight: 650; letter-spacing: -.02em; }
 .headline span { font-size: 17px; color: var(--ink-2); }
-.bar { display: flex; gap: 2px; height: 14px; margin: 14px 0 18px; }
+#details-button { margin-left: auto; }
+#details-button::after { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 2px 3px 8px;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+#details-button[aria-expanded=true]::after { transform: rotate(225deg); margin-bottom: 0; }
+#details { margin: 4px 0 20px; }
+.bar { display: flex; gap: 2px; height: 14px; margin: 14px 0 12px; }
 .bar i { min-width: 3px; }
 .bar i:first-child { border-radius: 4px 0 0 4px; }
 .bar i:last-child { border-radius: 0 4px 4px 0; }
@@ -74,10 +81,10 @@ header { margin-bottom: 24px; }
   align-items: center; margin-top: 24px; }
 .libs .bar { height: 8px; margin: 0; }
 
-.under-way { padding: 14px 0; }
-.under-way ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; overflow-wrap: anywhere; }
-.under-way p { margin-top: 6px; }
-#fixline { margin-top: 6px; overflow-wrap: anywhere; }
+#queue, #fixline { margin-top: 12px; max-width: 90ch; overflow-wrap: anywhere; }
+.for-ai { padding: 12px 0; display: flex; align-items: center; gap: 8px 14px; }
+.for-ai a { flex: none; }
+.for-ai a { color: inherit; text-decoration: none; }
 .link { all: unset; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 .link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .fixed { margin-top: 10px; max-width: 70ch; }
@@ -111,13 +118,16 @@ header { margin-bottom: 24px; }
 .now .line .num { flex: none; }
 .meter { height: 6px; border-radius: 3px; background: var(--rest); margin: 6px 0 4px; overflow: hidden; }
 .meter i { display: block; height: 100%; width: 0; background: var(--focus); transition: width 1s linear; }
-@media (prefers-reduced-motion: reduce) { .meter i { transition: none; } }
+.meter.busy i { width: 30%; animation: busy 1.8s ease-in-out infinite alternate; }  /* work that cannot say how far it is */
+@keyframes busy { from { transform: translateX(0); } to { transform: translateX(233%); } }
+@media (prefers-reduced-motion: reduce) { .meter i { transition: none; } .meter.busy i { animation: none; width: 100%; opacity: .5; } }
 
 .tools { display: flex; justify-content: space-between; align-items: end; gap: 12px; flex-wrap: wrap;
   border-bottom: 1px solid var(--line); }
-.tabs { display: flex; gap: 22px; }
+.tabs { display: flex; gap: 22px; scroll-margin-top: 72px; }
 .tabs button { background: none; border: 0; border-bottom: 3px solid transparent; padding: 8px 0;
   cursor: pointer; color: var(--ink-2); margin-bottom: -1px; }
+.tabs .key { display: inline-block; margin-right: 7px; }
 .tabs button[aria-pressed=true] { color: var(--ink); font-weight: 600; border-color: var(--ink); }
 .menu { position: relative; }
 .menu > button::after { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 2px 3px 8px;
@@ -159,8 +169,8 @@ tr.file > td:first-child { padding-left: 8px; }
 .track { display: block; position: relative; height: 6px; margin-top: 5px; max-width: 130px;
   background: linear-gradient(var(--ink-2), var(--ink-2)) center / 1px 100% no-repeat; }
 .track i { position: absolute; top: 1px; height: 4px; }
-.track .late { left: calc(50% + 1px); background: var(--late); border-radius: 0 2px 2px 0; }
-.track .early { right: calc(50% + 1px); background: var(--early); border-radius: 2px 0 0 2px; }
+.track .late { left: calc(50% + 1px); background: var(--ink-2); border-radius: 0 2px 2px 0; }
+.track .early { right: calc(50% + 1px); background: var(--ink-2); border-radius: 2px 0 0 2px; }
 
 tr.episode > td:first-child { padding-left: 30px; }
 .episode .name { font-weight: 500; }
@@ -170,9 +180,8 @@ tr.episode > td:first-child { padding-left: 30px; }
 /* Compact lists: one line for each row. What is cut off or left out shows when the row is opened. */
 .compact tr.file > td, .compact .browse tr:not(.detail) > td { padding-top: 5px; padding-bottom: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .compact .name { white-space: nowrap; max-width: 100%; box-sizing: border-box; }
-.compact .name > span:first-child, .compact .under-way li { overflow: hidden; text-overflow: ellipsis; }
+.compact .name > span:first-child { overflow: hidden; text-overflow: ellipsis; }
 .compact .name > .quiet { flex: none; }
-.compact .under-way li { white-space: nowrap; }
 .compact .log .quiet.why { display: none; }
 .compact .browse td + td:last-child { overflow: visible; }
 .compact .browse .state { display: inline-flex; margin-right: 14px; }
@@ -214,6 +223,8 @@ tr.episode > td:first-child { padding-left: 30px; }
 
 @media (max-width: 760px) {
   main { padding: 20px 14px 40px; }
+  .top h1 { padding: 8px 14px; }
+  .for-ai { flex-wrap: wrap; }
   .c-drift, .c-conf, .c-when, .c-why { display: none; }
   .c-title { width: 64%; } .c-off { width: 36%; }
   .compact .c-title { width: 68%; } .compact .c-off { width: 32%; }
@@ -243,15 +254,14 @@ tr.episode > td:first-child { padding-left: 30px; }
 </style>
 </head>
 <body>
+<header class="top">
+  <h1><svg class="logo" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="1 -6 271 271"><rect x="21" y="33" width="214" height="176" rx="40" fill="#fff" stroke="#262b36" stroke-width="26"/><path d="M66 100h124M66 144h36" stroke="#262b36" stroke-width="24" stroke-linecap="round"/><g fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M122 168l38 40 74-92" stroke="#fff" stroke-width="62"/><path d="M122 168l38 40 74-92" stroke="#12b347" stroke-width="32"/></g></svg>Subcheckarr
+    <button id="gear" aria-label="Settings" title="Settings" aria-pressed="false" hidden><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="6.2"/><circle cx="12" cy="12" r="2.2"/><path stroke-width="3.2" d="M12 2.6v2M12 19.4v2M2.6 12h2M19.4 12h2M5.35 5.35l1.4 1.4M17.25 17.25l1.4 1.4M18.65 5.35l-1.4 1.4M6.75 17.25l-1.4 1.4"/></svg></button></h1>
+</header>
 <main>
   <div id="sample" class="banner" hidden><strong>Sample data.</strong> These titles are made up. <a href="/">Show my real results</a></div>
   <div id="alert" class="banner" role="status" hidden></div>
-  <header>
-    <h1><svg class="logo" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="1 -6 271 271"><rect x="21" y="33" width="214" height="176" rx="40" fill="#fff" stroke="#262b36" stroke-width="26"/><path d="M66 100h124M66 144h36" stroke="#262b36" stroke-width="24" stroke-linecap="round"/><g fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M122 168l38 40 74-92" stroke="#fff" stroke-width="62"/><path d="M122 168l38 40 74-92" stroke="#12b347" stroke-width="32"/></g></svg>Subcheckarr
-      <button id="gear" aria-label="Settings" title="Settings" aria-pressed="false" hidden><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="6.2"/><circle cx="12" cy="12" r="2.2"/><path stroke-width="3.2" d="M12 2.6v2M12 19.4v2M2.6 12h2M19.4 12h2M5.35 5.35l1.4 1.4M17.25 17.25l1.4 1.4M18.65 5.35l-1.4 1.4M6.75 17.25l-1.4 1.4"/></svg></button></h1>
-    <p id="scan">Loading…</p>
-    <p id="fixline" hidden><span></span> <button class="link">See history</button></p>
-  </header>
+  <p id="waiting">Loading…</p>
 
   <section id="settings" aria-label="Settings" hidden>
     <h2>Settings</h2>
@@ -293,11 +303,17 @@ tr.episode > td:first-child { padding-left: 30px; }
 
   <div id="results" hidden>
     <section class="progress" aria-label="Overall progress">
-      <p class="headline"><b class="num" id="percent"></b><span id="summary"></span></p>
+      <p class="headline"><b class="num" id="percent"></b><span id="summary"></span>
+        <button class="act" id="details-button" aria-expanded="false" aria-controls="details">Details</button></p>
       <div class="bar" id="bar" aria-hidden="true"></div>
-      <dl class="counts num" id="counts"></dl>
-      <div class="libs" id="libs"></div>
-      <div class="now" id="now" hidden><h2>Checking now</h2><ul id="now-list"></ul></div>
+      <div id="details" hidden>
+        <dl class="counts num" id="counts"></dl>
+        <div class="libs" id="libs"></div>
+      </div>
+      <p id="scan"></p>
+      <div class="now" id="now" hidden><h2>Running now</h2><ul id="now-list"></ul>
+        <p class="quiet" id="queue"></p>
+        <p class="quiet" id="fixline" hidden><span></span> <button class="link">See history</button></p></div>
     </section>
 
     <section aria-label="Files">
@@ -319,7 +335,8 @@ tr.episode > td:first-child { padding-left: 30px; }
         <p class="empty" id="browse-empty" hidden></p>
       </div>
       <div id="history" hidden>
-        <div class="under-way" id="under-way" hidden><ul id="under-way-list"></ul><p class="quiet" id="search-auto"></p></div>
+        <p class="for-ai"><a class="act" href="/api/failures" download>Download failures</a>
+          <span class="quiet">One text file to give to an AI or to look through: everything that needs attention or could not be checked, and the subtitle fixes that didn't work. It has titles and file paths, but no passwords or API keys.</span></p>
         <table class="log" id="log">
           <thead><tr><th scope="col">Title</th><th scope="col">What</th><th scope="col">Result</th><th scope="col">When</th></tr></thead>
           <tbody id="log-rows"></tbody>
@@ -425,7 +442,7 @@ function patch(parent, rows) {
 }
 
 /* Runs an update and then scrolls so that what was at the top of the window is still there. */
-const PLACES = "#fixline, #bar, #counts, #libs, #now, #tabs, #rows > tr, #entries > tr, #log-rows > tr";
+const PLACES = "#bar, #counts, #libs, #now, #tabs, #rows > tr, #entries > tr, #log-rows > tr";
 const places = () => [...document.querySelectorAll(PLACES)].map(n => [n.dataset.key || n.id, n]);
 let place = {};  // where a row belongs, to a fraction of a pixel: rounded scrolling would add up over a long scan
 function keepPlace(update) {
@@ -671,15 +688,19 @@ function replaceControl(s, file) {
 }
 
 const SEARCH_STATE = { waiting: "Waiting for its turn.", working: "Working on it.", restoring: "Putting the subtitle back." };
-/* One line at the top for work on subtitles that is under way or has just ended. The rest is under History. */
-function renderFixLine() {
-  const work = data.replacements || [], active = work.filter(r => r.state !== "done");
-  const one = active.find(r => r.state !== "waiting") || active[0] || work.find(isRecent);
-  $("fixline").hidden = !one;
-  if (!one) return;
-  const rest = active.length - 1;
-  $("fixline").firstChild.replaceChildren(el("strong", {}, fixTitle(one)), " ", one.message || SEARCH_STATE[one.state] || "",
-    rest > 0 ? ` ${plural(rest, "more subtitle")} after this.` : "");
+/* What is waiting, and what has just ended, under the running tasks. The rest is under History. */
+function renderQueue() {
+  const work = data.replacements || [], auto = data.can_replace ? data.auto_search : null;
+  const waiting = work.filter(r => r.state === "waiting").length + (data.replace_waiting?.length || 0);
+  $("queue").textContent = [
+    data.requested || data.waiting.length ? "Checks you asked for are still waiting or running." : "",
+    waiting ? `${plural(waiting, "subtitle task")} waiting.` : "",
+    auto?.waiting ? `${plural(auto.waiting, "more flagged subtitle")} will be searched for automatically.` + (auto.next_at ? ` Next one: ${localTime(auto.next_at)}.` : "") : "",
+  ].filter(Boolean).join(" ");
+  $("queue").hidden = !$("queue").textContent;
+  const last = work.find(r => r.state === "done");
+  $("fixline").hidden = !last || !isRecent(last);
+  if (!$("fixline").hidden) $("fixline").firstChild.replaceChildren(`Finished ${ago(last.finished_at)}: `, el("strong", {}, fixTitle(last)), " ", last.message || "");
 }
 const fixTitle = r => r.title || r.path.split("/").at(-1);
 
@@ -722,13 +743,6 @@ function logRow(h) {
       : `${isCheck ? checkName(h.check_type) : DID[h.action] || h.action}${h.auto ? ", automatic" : ""}, finished ${localTime(h.at)}.`)].filter(Boolean)))] : [row];
 }
 function renderLog() {
-  const active = (data.replacements || []).filter(r => r.state !== "done"), auto = data.can_replace ? data.auto_search : null;
-  $("under-way").hidden = !active.length && !auto?.waiting;
-  patch($("under-way-list"), active.map(r => el("li", {}, el("strong", {}, fixTitle(r)), " ", r.message || SEARCH_STATE[r.state] || "",
-    r.auto ? el("span", { className: "quiet" }, r.action === "sync" ? " Automatic sync." : " Automatic search.") : null)));
-  $("search-auto").hidden = !auto?.waiting;
-  $("search-auto").textContent = auto?.waiting ? `${plural(auto.waiting, "more flagged subtitle")} will be searched for automatically.`
-    + (auto.next_at ? ` Next one: ${localTime(auto.next_at)}.` : "") : "";
   const focused = document.activeElement?.dataset?.id;
   patch($("log-rows"), (log.rows || []).flatMap(logRow));
   if (focused && document.activeElement?.dataset?.id !== focused) document.querySelector(`[data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
@@ -1006,7 +1020,8 @@ function openTab(key) {
 
 function renderTabs() {
   const counts = libraryCounts(), focused = $("tabs").contains(document.activeElement) && document.activeElement.dataset.id;
-  const name = ([key, label]) => TAB_COLUMNS[key] ? `${label} (${count(counts[key])})` : label;
+  // With the color that the same videos have in the bar above.
+  const name = ([key, label]) => TAB_COLUMNS[key] ? el("span", {}, el("span", { className: "key " + key, "aria-hidden": "true" }), `${label} (${count(counts[key])})`) : label;
   const focusTab = () => $("tabs").querySelector("[aria-pressed=true]")?.focus({ preventScroll: true });
   const button = entry => el("button", { "aria-pressed": String(tab === entry[0]), "data-id": "tab:" + entry[0],
     onclick: () => { openTab(entry[0]); focusTab(); } }, name(entry));
@@ -1069,37 +1084,49 @@ function length(s) {
 }
 function nowText(v) {
   const moved = v.progress_at || (v.progress == null ? v.started_at : null);
-  if (v.progress >= 1) return "Comparing the subtitles with the speech. This can take a few minutes.";
   if (moved && secondsBetween(moved, data.now) > STUCK_S) return `No progress for ${span(secondsBetween(moved, data.now))}. The disk may be busy.`;
+  if (v.progress >= 1) return "The listening is done. Comparing the subtitles with the speech, which can take a few minutes.";
   if (v.progress == null) return "Opening the file.";
   if (v.check_type === "quick") return "Reading parts of the file.";
   return v.duration_s ? `${length(v.progress * v.duration_s)} of ${length(v.duration_s)} read.` : "Reading the file.";
 }
+/* Everything that is running: checks, and work on subtitles. A check fills its bar twice, for listening and for comparing. */
+function tasks() {
+  return [...data.checking.map(v => {
+    const comparing = v.progress >= 1, part = comparing ? v.compared || 0 : v.progress, pct = Math.min(Math.floor((part || 0) * 100), 99);
+    return { key: "check:" + v.id, title: v.title, pct, busy: false, side: part == null ? "" : (comparing ? "Comparing, " : "") + pct + "%",
+      text: (v.check_type ? checkText(v) + ". " : "") + nowText(v) + (v.started_at ? ` Started ${ago(v.started_at)}.` : "") };
+  }), ...(data.replacements || []).filter(r => r.state !== "done" && r.state !== "waiting").map(r => ({
+    key: "fix:" + r.id, title: fixTitle(r), busy: true, side: FIXES[r.action]?.busy || "Working",
+    text: `${DID[r.action] || "Subtitle work"}${r.auto ? ", automatic" : ""}. ${r.message || SEARCH_STATE[r.state] || ""}`.trim() }))];
+}
 /* Rows are kept between updates so that the bars slide instead of jumping. */
 function renderNow() {
-  const list = $("now-list");
-  $("now").hidden = !data.checking.length;
-  const rows = new Map([...list.children].map(li => [li.dataset.video, li]));
-  for (const v of data.checking) {
-    let li = rows.get(String(v.id));
+  const list = $("now-list"), rows = new Map([...list.children].map(li => [li.dataset.task, li])), all = tasks();
+  all.forEach((t, i) => {
+    let li = rows.get(t.key);
     if (!li) {
       li = el("li", {}, el("div", { className: "line" }, el("strong", {}), el("span", { className: "num" })),
-        el("div", { className: "meter", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100" }, el("i", {})),
+        el("div", { className: t.busy ? "meter busy" : "meter", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100" }, el("i", {})),
         el("div", { className: "quiet num" }));
-      li.dataset.video = v.id;
-      list.append(li);
+      li.dataset.task = t.key;
     }
-    rows.delete(String(v.id));
-    const [line, meter, text] = li.children, pct = Math.floor((v.progress || 0) * 100);
-    line.children[0].textContent = v.title;
-    line.children[1].textContent = v.progress == null ? "" : pct + "%";
-    meter.setAttribute("aria-label", v.title);
-    meter.setAttribute("aria-valuenow", pct);
-    meter.children[0].style.width = pct + "%";
-    const status = (v.check_type ? checkText(v) + ". " : "") + nowText(v) + (v.started_at ? ` Started ${ago(v.started_at)}.` : "");
-    if (text.textContent !== status) text.textContent = status;
-  }
+    rows.delete(t.key);
+    if (list.children[i] !== li) list.insertBefore(li, list.children[i] || null);
+    const [line, meter, text] = li.children;
+    line.children[0].textContent = t.title;
+    line.children[1].textContent = t.side;
+    meter.setAttribute("aria-label", t.title);
+    if (!t.busy) {
+      meter.setAttribute("aria-valuenow", t.pct);
+      meter.children[0].style.width = t.pct + "%";
+    }
+    if (text.textContent !== t.text) text.textContent = t.text;
+  });
   rows.forEach(li => li.remove());
+  renderQueue();
+  $("now").querySelector("h2").hidden = !all.length;
+  $("now").hidden = !all.length && $("queue").hidden && $("fixline").hidden;
 }
 
 let nowTimer;
@@ -1123,9 +1150,6 @@ async function refreshNow() {
 function scanLine() {
   const s = data.scan;
   if (!s) return "No scan has started yet.";
-  return scanState(s) + (data.requested || data.waiting.length ? " Checks you asked for are still waiting or running." : "");
-}
-function scanState(s) {
   if (s.state === "listing") return "Looking for videos. The total is still growing.";
   if (s.state === "checking") {
     return `Scan started ${s.started_at ? ago(s.started_at) : "recently"}.`;
@@ -1151,15 +1175,17 @@ function render() {
   if (data.error) {
     const waiting = data.error.code === "no_results";
     showAlert(waiting ? "" : data.error.message);
-    $("scan").textContent = waiting ? data.error.message + " This page will fill in by itself once it does. " : "";
-    if (waiting) $("scan").append(el("a", { href: "/?sample=1" }, "See it with sample data"));
+    $("waiting").hidden = !waiting;
+    $("waiting").textContent = data.error.message + " This page will fill in by itself once it does. ";
+    if (waiting) $("waiting").append(el("a", { href: "/?sample=1" }, "See it with sample data"));
     return;
   }
+  $("waiting").hidden = true;
   document.body.classList.toggle("compact", data.settings.compact);
   document.documentElement.dataset.theme = data.settings.theme;
   $("scan").textContent = scanLine();
   showAlert(alertText());
-  renderProgress(); renderNow(); renderFixLine(); renderView();
+  renderProgress(); renderNow(); renderView();
   if (!$("head").children.length) renderHead();
   renderTabs();
 }
@@ -1193,6 +1219,17 @@ $("rows").addEventListener("click", e => {
   open.has(id) ? open.delete(id) : open.add(id);
   renderRows();
   document.querySelector(`.name[data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+});
+/* Whether the counts are shown is remembered by this browser. */
+function showDetails(shown) {
+  $("details").hidden = !shown;
+  $("details-button").setAttribute("aria-expanded", String(shown));
+}
+try { showDetails(localStorage.getItem("details") === "shown"); } catch (e) { console.error(e); }  // storage can be blocked
+$("details-button").addEventListener("click", () => {
+  const shown = $("details").hidden;
+  showDetails(shown);
+  try { localStorage.setItem("details", shown ? "shown" : "hidden"); } catch (e) { console.error(e); }
 });
 $("gear").addEventListener("click", () => {
   if (tab !== "settings") beforeSettings = tab;
