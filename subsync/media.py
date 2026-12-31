@@ -361,6 +361,7 @@ def indexed_cues(path, tracks, subs, start=0.0):
             return None
         texts = [c.decode("utf-8", "replace") for _, _, c, _ in found]
         if codec in ("ass", "ssa"):
+            texts = ["" if re.search(r"\\p[1-9]", t) else t for t in texts]          # drawn shapes, not words
             texts = [(t.split(",", 8) + [""] * 9)[8].replace("\\N", " ") for t in texts]
         if spoken_language(s) is None and not english_words(" ".join(texts)):
             cues[s["index"]] = None

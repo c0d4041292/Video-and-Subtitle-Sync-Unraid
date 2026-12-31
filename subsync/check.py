@@ -3,6 +3,8 @@ import os
 import re
 import tempfile
 
+import numpy as np
+
 from . import config, media, saved
 from .align import STEP, align, quick_spans
 
@@ -97,8 +99,7 @@ def judge(speech, cues, row, spans=None):
     row.update(offset_s=round(r.offset_s, 2), drift_s=round(r.drift_s, 2), max_offset_s=round(r.max_offset_s, 2),
                confidence=round(r.confidence, 2), confidence_level=level)
     if level == "low":
-        return dict(row, reason="unclear", message="No reliable match with the speech. The subtitles may belong to "
-                    "another version, or the audio is hard to follow.")
+        return _unmatched(speech, cues, row, spans)
     if abs(r.max_offset_s) <= config.THRESHOLD_S and r.gap:
         return dict(row, reason="unclear", message="Part of this is in sync, but a long stretch did not match clearly.")
     if abs(r.max_offset_s) <= config.THRESHOLD_S:
@@ -120,6 +121,30 @@ def judge(speech, cues, row, spans=None):
         return dict(row, reason="jump",
                     message=f"The subtitles start {_state(r.before_s)}. {how} they are {_state(r.after_s)}.")
     return dict(row, reason="offset", message=f"The subtitles are {_secs(r.offset_s)} {_side(r.offset_s)}.")
+
+
+def _unmatched(speech, cues, row, spans):
+    """No offset fits. Say so as a fact where there is enough speech and dialogue to know, and as a doubt elsewhere."""
+    unclear = dict(row, reason="unclear", message="No reliable match with the speech. The subtitles may belong to another "
+                   "version, or the audio is hard to follow.")
+    if spans is not None:
+        return unclear                            # a full check follows
+    heard, length, last = np.flatnonzero(np.asarray(speech) > 0.5), len(speech) * STEP, sorted(a for a, _ in cues)[-5]   # not a credit
+    share = len(heard) / max(len(speech), 1)
+    if share < 0.02:
+        return dict(unclear, message=f"Hardly any speech was heard in this video ({_secs(len(heard) * STEP)} in all), so there "
+                    "is too little to compare.")
+    after = np.sum(heard > last / STEP) * STEP
+    if last > length + 60:
+        why = f"They run on for {_secs(last - length)} after the video ends, so they were made for another version or film."
+    elif share >= 0.1 and last < 0.75 * length and after > 120:
+        why = f"They also stop after {_secs(last)}, although people keep talking, so they are incomplete or for another film."
+    elif share >= 0.1 and len(cues) >= max(100, 4 * length / 60):
+        why = "They were probably made for another version or film."
+    else:
+        return unclear
+    row.update(offset_s=None, drift_s=None, max_offset_s=None)
+    return dict(row, status="needs_attention", reason="no_match", message=f"The subtitles do not fit the speech anywhere. {why}")
 
 
 def _embedded_rows(streams, cues):
@@ -200,7 +225,7 @@ def check(path, subs, report=None, quick=False):
             report(duration, part, kind, base["full_reason"])
 
     first = float(info["format"].get("start_time") or 0)
-    inside = media.indexed_cues(path, tracks, embedded, first) if quick and embedded else {}
+    inside = media.indexed_cues(path, tracks, embedded, first) if embedded else {}
     quick = quick and inside is not None
     base["check_type"] = "quick" if quick else "full"
     if asked and not quick:
@@ -221,12 +246,12 @@ def check(path, subs, report=None, quick=False):
     read, cues = speech is None, {}
     if read:
         with tempfile.TemporaryDirectory(prefix="subsync-") as tmp:
-            speech, cues = media.read(path, embedded, audio, tmp, duration and (lambda s: tell(min(s / duration, 0.999))))
+            speech, cues = media.read(path, embedded if inside is None else [], audio, tmp, duration and (lambda s: tell(min(s / duration, 0.999))))
     tell(1.0)
     if not complete(speech, duration):
         return dict(base, reason="read_error", message="The audio stops well before the end of the file."), []
 
-    rows = [judge(speech, found, row) for row, found in _embedded_rows(embedded, cues) + _external_rows(external)]
+    rows = [judge(speech, found, row) for row, found in _embedded_rows(embedded, cues if inside is None else inside) + _external_rows(external)]
     if not rows:
         return none
     result = summary(rows)
@@ -262,7 +287,7 @@ def summary(rows):
 def _timing(rows):
     bad = [r for r in rows if r["status"] == "needs_attention"]
     if bad:
-        w = max(bad, key=lambda r: abs(r["max_offset_s"]))
+        w = max(bad, key=lambda r: float("inf") if r["max_offset_s"] is None else abs(r["max_offset_s"]))
         more = f" {len(bad)} of {len(rows)} subtitles are out of sync." if len(rows) > 1 else ""
         return dict(status="needs_attention", reason=w["reason"], message=w["message"] + more)
     if any(r["status"] == "in_sync" for r in rows):

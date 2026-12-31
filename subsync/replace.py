@@ -427,6 +427,8 @@ def better(new, old):
     """In sync, or clearly closer. A subtitle that did not match the speech well is never better."""
     if new["status"] != "needs_attention":
         return new["status"] == "in_sync"
+    if new["max_offset_s"] is None or old["reason"] == "no_match":      # does not fit the speech anywhere
+        return new["max_offset_s"] is not None
     return old["status"] == "needs_attention" and abs(new["max_offset_s"]) < 0.8 * abs(old["max_offset_s"])
 
 

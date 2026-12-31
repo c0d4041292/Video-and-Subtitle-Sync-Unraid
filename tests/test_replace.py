@@ -243,6 +243,13 @@ def test_closer_one_is_kept(film):
     assert film.sub.read_text() == text(2, offset=1.5)
 
 
+def test_subtitles_that_match_nothing():
+    none = dict(status="needs_attention", reason="no_match", max_offset_s=None)
+    late = dict(status="needs_attention", reason="offset", max_offset_s=9)
+    assert replace.better(late, none) and not replace.better(none, late) and not replace.better(none, none)
+    assert not replace.better(late, dict(status="could_not_check", reason="unclear", max_offset_s=50))
+
+
 def test_subtitle_bazarr_did_not_download(film):
     stand, old = film.start([("a", text(2, offset=9))], known=False), film.sub.read_bytes()
     film.worker.one(film.press())
