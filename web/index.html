@@ -257,7 +257,7 @@ tr.episode > td:first-child { padding-left: 30px; }
       <label><input type="radio" name="default-check" value="full"> <strong>Full check</strong>
         <span class="quiet">Reads the whole file. Slower, and the most reliable.</span></label>
       <label><input type="radio" name="default-check" value="quick"> <strong>Quick check</strong>
-        <span class="quiet">Listens to about a quarter of a movie and a third of an episode. It can miss a small jump near the end. It switches to a full check when it isn't sure, and for videos with English subtitles inside the file, because reading those means reading the whole file.</span></label>
+        <span class="quiet">Listens to about a quarter of a movie and a third of an episode. It can miss a small jump near the end. It switches to a full check when it isn't sure, and for some files with subtitles inside, mostly ones that aren't .mkv.</span></label>
     </fieldset>
     <p class="quiet">This is used for the normal scan. It applies to videos checked from now on, and earlier results stay as they are. Under "Browse media" you can pick either check for a video or folder.</p>
     <fieldset>
@@ -751,7 +751,7 @@ const isWaiting = path => checkAsked.covers(path) || folder.waiting.some(p => pa
 const CHECKS = { quick: "Quick check", full: "Full check" };
 const checkName = type => CHECKS[type] || CHECKS.full;  // results from before there were two kinds are full checks
 const FULL_BECAUSE = {
-  embedded: "because this video has subtitles inside the file", unsure: "because the quick check wasn't sure",
+  embedded: "because the subtitles inside this file can only be found by reading all of it", unsure: "because the quick check wasn't sure",
   no_parts: "because this file can't be read in parts", kept: "using the audio kept from an earlier check",
   running: "because one was already running for this video",
 };
