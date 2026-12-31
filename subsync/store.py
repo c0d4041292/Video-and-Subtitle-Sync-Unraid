@@ -43,8 +43,9 @@ STATE_COLUMNS = {"requested_at": "TEXT", "english_subtitles": "INTEGER", "rules"
                  "check_started_at": "TEXT", "progress": "REAL", "progress_at": "TEXT",
                  "check_type": "TEXT", "requested_type": "TEXT", "full_reason": "TEXT"}
 NO_PROGRESS = "check_started_at=NULL,progress=NULL,progress_at=NULL"
-RULES = 3                                 # version of the checking rules, kept with each result
-CHANGED = ("unclear", "jump")             # results that rules newer than the kept ones may improve
+RULES = 4                                 # version of the checking rules, kept with each result
+# Which results each version may improve. They are checked again if they were made before it.
+CHANGED = {3: ("unclear", "jump"), 4: ("no_english_audio", "read_error")}
 # Columns of replacements: action is 'search', 'sync' or 'delete'. now_path is the file it ended up with. seen is the
 # timing of every subtitle that was tried, so that it is not searched for again. stamp is the version of now_path, as in
 # subs_signature. copy is the saved copy of the old subtitle, within the data folder. now_path, seen and stamp are NULL in
@@ -97,6 +98,7 @@ class Store:
             self._start_log()
 
     def _convert(self):
+        self.db.execute("UPDATE files SET status='foreign_language' WHERE status='could_not_check' AND reason='no_english_audio'")
         """Extra subtitles used to count as needs_attention. Their subtitle rows hold all it takes to sort them again."""
         for f in self.db.execute("SELECT id FROM files WHERE status='needs_attention' AND reason='multiple_subtitles'").fetchall():
             rows = self.db.execute("SELECT * FROM subtitles WHERE file_id=? ORDER BY id", (f["id"],)).fetchall()
@@ -146,10 +148,12 @@ class Store:
                     continue
                 if [r[c] for c in NAME] != names:
                     self.db.execute(f"UPDATE files SET {','.join(c + '=?' for c in NAME)} WHERE id=?", (*names, r["id"]))
-                if (r["size_bytes"], r["mtime"], r["subs_signature"]) != (size, mtime, sig) or (
-                        r["reason"] in CHANGED and (r["rules"] or 0) < RULES):
+                again = any(r["reason"] in reasons and (r["rules"] or 0) < v for v, reasons in CHANGED.items())
+                if again or (r["size_bytes"], r["mtime"], r["subs_signature"]) != (size, mtime, sig):
+                    # Results to improve go first, so that they are not missing from the lists for long.
                     self.db.execute("UPDATE files SET size_bytes=?,mtime=?,subs_signature=?,status='pending',"
-                                    "reason=NULL,message=NULL WHERE id=?", (size, mtime, sig, r["id"]))
+                                    "reason=NULL,message=NULL,requested_at=coalesce(requested_at, ?) WHERE id=?",
+                                    (size, mtime, sig, now() if again and r["status"] != "pending" else None, r["id"]))
 
     def drop(self, gone):
         """gone(row) decides which rows no longer belong in the results."""

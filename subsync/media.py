@@ -36,7 +36,7 @@ def probe(path):
 def spoken_language(s):
     """'en', another code, or None when the track does not say."""
     tag = (s.get("tags", {}).get("language") or "").lower()
-    if tag in ("", "und", "unk", "mis", "zxx"):
+    if tag in ("", "und", "unk", "mis", "mul", "zxx"):
         return None
     return "en" if tag.split("-")[0] in ("en", "eng", "english") else tag
 

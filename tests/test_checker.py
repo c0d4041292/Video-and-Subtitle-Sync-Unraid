@@ -16,7 +16,7 @@ sys.path[:0] = [os.path.dirname(__file__), os.path.dirname(os.path.dirname(__fil
 from make_samples import movie, srt, subtitles
 from subsync import config, media, mkv, saved, store
 from subsync import __main__ as app
-from subsync.align import STEP, cue_signal
+from subsync.align import STEP, align, cue_signal
 from subsync.check import _ext_tags, check, externals, judge, summary
 from subsync.names import describe
 from subsync.store import SCHEMA, Store
@@ -506,8 +506,15 @@ def test_language_reasons(monkeypatch, streams, subs, reason):
     assert check("/x/A.mkv", ["/x/" + s for s in subs])[0]["reason"] == reason
 
 
+def test_foreign_audio(monkeypatch):
+    streams = [track("audio", "kor"), track("audio", "chi"), track("audio", "chi"), track("subtitle", "eng")]
+    monkeypatch.setattr(media, "probe", lambda p: dict(streams=streams, format={}))
+    cols, rows = check("/x/A.mkv", [])
+    assert cols["status"] == "foreign_language" and cols["message"].endswith("marked as: kor, chi.") and not rows
+
+
 def test_languages(tmp_path):
-    a = [track("audio", "jpn", index=1), track("audio", "eng", index=2), track("audio", index=3)]
+    a = [track("audio", "jpn", index=1), track("audio", "eng", index=2), track("audio", "mul", index=3)]
     assert media.pick_audio(a)["index"] == 2 and media.pick_audio(a[::2])["index"] == 3 and media.pick_audio(a[:1]) is None
     for name, want in (("A.en.hi", ("en", 0)), ("A.hi", (None, 0)), ("A.eng.forced", ("en", 1)), ("A", (None, 0)),
                        ("A.en-US", ("en", 0)), ("3_French", ("french", 0)), ("2_English", ("en", 0))):
@@ -555,7 +562,23 @@ def test_new_rules_recheck_only_what_they_may_improve(tmp_path):
     assert st.pending() == 0
     st.db.execute("UPDATE files SET rules=2")
     st.add(found)
-    assert st.pending() == 1 and st.take(True)["path"] == "/movies/a.mkv"
+    assert st.pending() == 1 and st.requested() and st.take(True)["path"] == "/movies/a.mkv"
+
+
+def test_foreign_language_results_move_at_start(tmp_path):
+    st = Store(str(tmp_path))
+    found = {"/movies/a.mkv": (describe("/movies/a.mkv", "/movies"), 1, 1, "")}
+    st.add(found)
+    st.finish(st.take(True)["id"], dict(duration_s=1, status="could_not_check", reason="no_english_audio", message="No."), [])
+    with st.db:
+        st.db.execute("UPDATE files SET rules=3")
+    st.db.close()
+    st = Store(str(tmp_path))
+    assert st.db.execute("SELECT status FROM files").fetchone()[0] == "foreign_language" and not st.pending()
+    st.add(found)                                                 # the label may be one that counts as English now
+    st.finish(st.take(False)["id"], dict(duration_s=1, status="foreign_language", reason="no_english_audio", message="No."), [])
+    st.add(found)
+    assert not st.pending()
 
 
 GOOD = dict(status="in_sync", reason=None, message=None, max_offset_s=0.1, forced=0)
@@ -690,3 +713,33 @@ def test_why_a_check_was_full(tmp_path):
     st.db.close()
     st = Store(str(tmp_path))                                     # made by the version before
     assert [r[0] for r in st.db.execute("SELECT full_reason FROM history")] == [None, None]
+
+
+def test_a_change_in_small_steps():
+    rng = np.random.default_rng(3)
+    starts = np.cumsum(rng.uniform(2, 7, 900))
+    cues = [(a, a + rng.uniform(0.8, 2)) for a in starts]
+    n = int(cues[-1][1] / STEP) + 400
+    size = 90.0                                                   # as far as one window moves on
+    for first in (8, 15):
+        for step in (0.25, 0.3):
+            late = lambda t: step * np.clip(t // size - first, 0, 3)
+            speech = cue_signal([(a - late(a), b - late(a)) for a, b in cues], n)
+            r = align(speech, cues)
+            assert abs(r.after_s if r.kind == "jump" else r.max_offset_s) > 1.5 * step
+
+
+def test_a_video_that_is_gone_is_taken_off_the_list(small, monkeypatch):
+    root, st, _ = small
+    monkeypatch.undo()
+    monkeypatch.setattr(config, "MEDIA_PATHS", [str(root / "tv/Shows")])
+    monkeypatch.setattr(config, "CONFIG_DIR", str(root / "config"))
+    st.add(app.list_videos()[0])
+    for _ in range(2):                                            # gone, then the whole folder is not there
+        r = st.take(True)
+        os.unlink(r["path"])
+        if st.pending() == 1:
+            shutil.move(root / "tv/Shows", root / "away")
+        app.one(st, r["id"], r["path"])
+        rows = st.db.execute("SELECT status, reason FROM files WHERE id=?", (r["id"],)).fetchall()
+        assert [x[:] for x in rows] == ([("could_not_check", "read_error")] if (root / "away").exists() else [])

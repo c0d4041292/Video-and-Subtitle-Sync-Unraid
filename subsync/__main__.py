@@ -165,6 +165,11 @@ def one(store, fid, path, kind="full"):
     except Exception as e:                        # one bad file must not end the scan
         if stop.is_set():
             return                                # shutting down; it stays unfinished and is retried
+        root = root_of(path)
+        if not os.path.exists(path) and root and os.path.isdir(root) and os.listdir(root):
+            log.info("Gone since it was found, so taken off the list: %s", path)
+            store.drop(lambda r: r["id"] == fid)  # replaced by another version, for example; the next scan finds that
+            return
         log.exception("Could not check %s", path)
         cols, rows = dict(duration_s=None, status="could_not_check", reason="read_error",
                           message=f"The file could not be read: {str(e)[:200]}"), []

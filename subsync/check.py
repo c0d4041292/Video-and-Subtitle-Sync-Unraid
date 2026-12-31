@@ -191,7 +191,9 @@ def check(path, subs, report=None, quick=False):
         return dict(base, reason="no_audio", message="This file has no audio track."), []
     audio = media.pick_audio(streams)
     if not audio:
-        return dict(base, reason="no_english_audio", message="This video has no English audio track."), []
+        marked = dict.fromkeys(media.spoken_language(s) for s in streams if s.get("codec_type") == "audio")
+        return dict(base, status="foreign_language", reason="no_english_audio",
+                    message=f"This video has no English audio track. Its audio is marked as: {', '.join(marked)}."), []
 
     def tell(part, kind="full"):
         if report and duration:

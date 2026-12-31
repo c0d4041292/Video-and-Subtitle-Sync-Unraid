@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 DB_PATH = os.environ.get("RESULTS_DB", "/config/results.db")
 PORT = int(os.environ.get("PORT", "8585"))
 FORMAT_VERSION = 1
-STATUSES = ("pending", "checking", "in_sync", "extra_subtitles", "needs_attention", "could_not_check")
+STATUSES = ("pending", "checking", "in_sync", "extra_subtitles", "needs_attention", "could_not_check", "foreign_language")
 
 
 # Added to version 1 later on, with what to assume when an older results file lacks them.
@@ -65,7 +65,7 @@ def start_reading(db):
     return {c: c if c in present else default for c, default in ADDED_COLUMNS.items()}
 
 
-LISTED = ("in_sync", "extra_subtitles", "needs_attention", "could_not_check")
+LISTED = ("in_sync", "extra_subtitles", "needs_attention", "could_not_check", "foreign_language")
 
 
 def files_with(db, col, statuses, where="", values=()):
