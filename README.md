@@ -18,7 +18,10 @@ Repeat `--tv` for each TV or anime folder. Add `--also "Movie Name (2001)"` for 
 
 The page lists what needs attention, what could not be checked, videos with more than one English subtitle whose
 timing is fine, and what is in sync. Under "Browse media" you can open your folders and check a video, a season or a
-whole show straight away, ahead of the normal scan.
+whole show straight away, ahead of the normal scan. Episodes of one show share a row that opens to list them. Behind
+the gear at the top right you can turn on compact lists, with one line for each row, pick
+light or dark colors, and choose how many videos are checked at the same time. "History", under "More", lists finished
+checks and every change made to a subtitle.
 
 ## Fix subtitles with Bazarr (optional)
 Add `--bazarr 6767` to the install command, with the port Bazarr has on this server, or give a full address such as
@@ -40,6 +43,10 @@ speech, and saves the file only if the result is in sync. Lines from a scene tha
 **Delete SRT** appears when a sync did not work. Bazarr also rejects its last download, so that it does not come straight
 back. It may download a different one, which is then checked.
 
+A search asks Bazarr first, and the video is listened to only if there is something to compare. What was heard is kept
+for videos that need work, so a later search or sync need not listen again unless the video file changes. That takes
+about 30 KB per movie in the data folder, and never more than 200 MB in all.
+
 Bazarr's own rules still apply. With a high minimum score it will often find nothing else.
 
 ## Update, or change a setting
@@ -59,7 +66,7 @@ To check everything after a trial, add ` -s -- --all` to the end of that line. R
 | `--tv FOLDER` | | TV or anime folder; repeat for more. To change folders, give all of them again |
 | `--data FOLDER` | `/mnt/user/appdata/subcheckarr` | where results are kept; if you change it, give it every time |
 | `--port N` | 8585 | port of the web page |
-| `--workers N` | 1 | videos checked at once; more means more disks busy |
+| `--workers N` | 1 | videos checked at once, up to 4; more means more disks busy. The settings page wins over this |
 | `--threshold N` | 0.6 | an offset larger than this many seconds needs attention |
 | `--hours N` | 24 | how often to look for new or changed files |
 | `--skip NAME` | none | leave out a library by its folder name, for example `--skip Anime`; `--skip ""` brings it back |

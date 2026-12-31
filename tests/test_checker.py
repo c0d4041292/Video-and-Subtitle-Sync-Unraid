@@ -5,6 +5,8 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
+import time
 import wave
 
 import numpy as np
@@ -12,7 +14,7 @@ import pytest
 
 sys.path[:0] = [os.path.dirname(__file__), os.path.dirname(os.path.dirname(__file__))]
 from make_samples import movie, srt, subtitles
-from subsync import config, media
+from subsync import config, media, saved, store
 from subsync import __main__ as app
 from subsync.align import STEP, cue_signal
 from subsync.check import _ext_tags, check, externals, judge, summary
@@ -147,6 +149,54 @@ def test_quick_check(lib, tmp_path):
     assert cols["reason"] == "jump" and abs(rows[0]["max_offset_s"] - 5) < 0.3
     cols, rows = run(subtitles(movie(8, 45)[1], 1))              # no clear answer: the whole file is read
     assert (cols["reason"], cols["check_type"]) == ("unclear", "full") and got[-1] == (got[0][0], 1.0, "full")
+
+
+def test_flagged_video_is_listened_to_once(lib, tmp_path, monkeypatch):
+    _, wav, lines = lib
+    out = tmp_path / "Movie Twelve (2012).mkv"
+    ff("-i", wav, "-c:a", "aac", "-metadata:s:a:0", "language=eng", out)
+    sub = write(tmp_path / "Movie Twelve (2012).en.srt", srt(subtitles(lines, 5, offset=3)))
+    monkeypatch.setattr(saved, "FOLDER", str(tmp_path / "speech"))
+    kept = lambda: os.listdir(tmp_path / "speech") if (tmp_path / "speech").exists() else []
+    first = check(str(out), [str(sub)])
+    assert first[0]["status"] == "needs_attention" and len(kept()) == 1
+    listen = media.read
+    monkeypatch.setattr(media, "read", None)
+    again = check(str(out), [str(sub)], quick=True)
+    assert again[0]["check_type"] == "full" and again[0]["status"] == "needs_attention"
+    assert again[1][0]["offset_s"] == pytest.approx(first[1][0]["offset_s"], abs=0.02)
+    write(sub, srt(subtitles(lines, 5)))
+    assert check(str(out), [str(sub)])[0]["status"] == "in_sync" and not kept()
+
+    monkeypatch.setattr(media, "read", listen)
+    write(sub, srt(subtitles(lines, 5, offset=3)))
+    check(str(out), [str(sub)])
+    audio = media.pick_audio(media.probe(out)["streams"])
+    f = tmp_path / "speech" / kept()[0]
+    data = f.read_bytes()
+    for bad in (b"", b"junk", data[:-40], b"[[9, 1, 1, 1], 5]\n" + data.split(b"\n", 1)[1]):
+        f.write_bytes(bad)
+        assert saved.load(str(out), audio) is None
+    f.write_bytes(data)
+    assert saved.load(str(out), audio) is not None
+    os.utime(out, (1, 1))                                             # the video was replaced
+    assert saved.load(str(out), audio) is None
+    monkeypatch.setattr(saved, "FOLDER", str(sub))                    # nothing can be saved there
+    assert check(str(out), [str(sub)])[0]["status"] == "needs_attention"
+
+
+def test_saved_speech_has_a_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(saved, "FOLDER", str(tmp_path / "speech"))
+    monkeypatch.setattr(saved, "LIMIT", 2500)
+    noise = np.random.default_rng(1).random(1999)
+    for n in range(4):
+        write(tmp_path / str(n), "")
+        saved.save(str(tmp_path / str(n)), dict(index=0), noise)
+        if (tmp_path / "speech").exists():
+            os.utime(saved._file(str(tmp_path / str(n))), (n + 1, n + 1))
+    have = [saved.load(str(tmp_path / str(n)), dict(index=0)) is not None for n in range(4)]
+    assert not have[0] and have[3]
+    assert np.abs(saved.load(str(tmp_path / "3"), dict(index=0)) - noise).max() <= 0.51 / saved.LEVELS
 
 
 def test_quick_is_full_when_subtitles_are_inside(lib):
@@ -505,3 +555,69 @@ def test_older_extra_subtitle_results_are_sorted_again_at_start(tmp_path):
         assert rows[2]["message"] == "old" and [r["checked_at"] for r in rows] == before
         assert st.pending() == 0
         st.db.close()
+
+
+def test_history(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "KEEP_PER_VIDEO", 3)
+    monkeypatch.setattr(store, "KEEP_CHECKS", 4)
+    st = Store(str(tmp_path))
+    st.add({f"/movies/{x}.mkv": (describe(f"/movies/{x}.mkv", "/movies"), 1, 1, "") for x in "abc"})
+
+    def run(x, status, note, **kw):
+        st.request([f"/movies/{x}.mkv"], "quick")
+        st.finish(st.take(False)["id"], dict(duration_s=1, status=status, reason=None, message=note, **kw),
+                  [dict(LATE, source="external", sub_path=f"/movies/{x}.en.srt")])
+
+    def log():
+        return st.db.execute("SELECT * FROM history ORDER BY id").fetchall()
+    run("a", "in_sync", "a", check_type="quick")
+    with st.db:
+        st.db.execute("DROP VIEW history"), st.db.execute("DROP TABLE checks")      # a results file from before the log
+    for _ in range(2):
+        st.db.close()
+        st = Store(str(tmp_path))
+        (r,) = log()
+        assert (r["path"], r["action"], r["result"], r["check_type"], r["started_at"]) == (
+            "/movies/a.mkv", "check", "in_sync", "quick", None) and r["at"]
+    for i in range(4):
+        run("b", "needs_attention", f"b{i}")
+    assert [r["message"] for r in log()] == ["a", "b1", "b2", "b3"]           # at most three for one video
+    assert log()[-1]["started_at"] and log()[-1]["check_type"] == "full"
+    run("c", "in_sync", "c")
+    assert [r["message"] for r in log()] == ["b1", "b2", "b3", "c"]           # and four in all
+    assert st.add_replacement("/movies/b.mkv", "/movies/b.en.srt", "sync")
+    assert len(log()) == 4                                        # not finished yet
+    st.update_replacement(st.replacement("waiting")["id"], state="done", result="synced", message="Done.")
+    st.drop(lambda r: True)                                       # the log outlives the videos
+    assert [(r["action"], r["result"], r["sub_path"]) for r in log()][-1] == ("sync", "synced", "/movies/b.en.srt")
+    assert len(log()) == 5
+
+
+def test_videos_at_once(small, monkeypatch):
+    root, st, _ = small
+    for i in range(12):
+        p = root / f"tv/Shows/Many/e{i}.mkv"
+        p.parent.mkdir(exist_ok=True)
+        p.write_text(""), os.utime(p, (1e9, 1e9))
+    settings, lock, busy, most, done = root / "config/settings.json", threading.Lock(), [0], [], [0]
+    settings.write_text('{"videos_at_once": 3}')
+
+    def fake(s, i, p, kind="full"):
+        with lock:
+            busy[0] += 1
+            most.append((done[0], busy[0]))
+        time.sleep(0.05)
+        with lock:
+            busy[0] -= 1
+            done[0] += 1
+            if done[0] == 6:
+                settings.write_text('{"videos_at_once": 1}')      # lowered while it runs
+        s.finish(i, dict(duration_s=1, status="in_sync", reason=None, message=None), [])
+    monkeypatch.setattr(app, "one", fake)
+    app.scan(st)
+    assert done[0] == 16 and max(n for _, n in most) == 3 and all(n == 1 for d, n in most if d > 8)
+    monkeypatch.setattr(config, "WORKERS", 2)
+    for text, n in (("{}", 2), ("broken", 2), ('{"videos_at_once": 0}', 2), ('{"videos_at_once": true}', 2),
+                    ('{"videos_at_once": "3"}', 2), ('{"videos_at_once": 99}', 4), ('{"videos_at_once": 1}', 1)):
+        settings.write_text(text)
+        assert app.at_once() == n

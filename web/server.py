@@ -65,27 +65,30 @@ def start_reading(db):
     return {c: c if c in present else default for c, default in ADDED_COLUMNS.items()}
 
 
-def files_with(db, col, statuses):
+LISTED = ("in_sync", "extra_subtitles", "needs_attention", "could_not_check")
+
+
+def files_with(db, col, statuses, where="", values=()):
     marks = ",".join("?" * len(statuses))
     files = {r["id"]: {**dict(r), "subtitles": []} for r in db.execute(
         "SELECT id, path, title, duration_s, status, reason, message, checked_at, "
         f"{col['kind']} AS kind, {col['series']} AS series, {col['season']} AS season, "
         f"{col['episode']} AS episode, {col['episode_end']} AS episode_end, {col['check_type']} AS check_type, "
-        f"COALESCE({col['library']}, 'Other') AS library FROM files "
-        f"WHERE status IN ({marks})", statuses)}
+        f"COALESCE({col['library']}, 'Other') AS library FROM files f "
+        f"WHERE status IN ({marks}) {where}", (*statuses, *values))}
     for r in db.execute(
             "SELECT s.file_id, s.source, s.stream_index, s.sub_path, s.codec, s.language, "
             "s.title, s.forced, s.status, s.reason, s.message, s.offset_s, s.drift_s, "
             "s.max_offset_s, s.confidence, s.confidence_level "
             "FROM subtitles s JOIN files f ON f.id = s.file_id "
-            f"WHERE f.status IN ({marks}) ORDER BY s.id", statuses):
+            f"WHERE f.status IN ({marks}) {where} ORDER BY s.id", (*statuses, *values)):
         sub = dict(r)
         files[sub.pop("file_id")]["subtitles"].append(sub)
     return list(files.values())
 
 
 def read_results(db):
-    """The scan row, counts per library and status, and the files with a problem."""
+    """The scan row, and counts per library and status. The lists of files are read apart, because they can be long."""
     col = start_reading(db)
     scan = db.execute(
         "SELECT state, started_at, finished_at, heartbeat_at, next_scan_at, message "
@@ -101,7 +104,6 @@ def read_results(db):
         **being_checked(db, col),
         "requested": db.execute(
             f"SELECT COUNT(*) FROM files WHERE {col['requested_at']} IS NOT NULL").fetchone()[0],
-        "files": files_with(db, col, ("needs_attention", "could_not_check")),
         **read_replacements(db),
     }
 
@@ -121,14 +123,15 @@ def read_progress(db):
     return being_checked(db, start_reading(db))
 
 
-def read_in_sync(db):
-    """Kept apart from the rest, because on a full library this is nearly every video."""
-    return {"files": files_with(db, start_reading(db), ("in_sync",))}
+def list_reader(status):
+    def read(db):
+        return {"files": files_with(db, start_reading(db), (status,)),
+                "last_checked": db.execute("SELECT MAX(checked_at) FROM files").fetchone()[0]}
+    return read
 
 
-def read_extra_subtitles(db):
-    """In sync, but with more than one English subtitle. Apart as well, because it can be long."""
-    return {"files": files_with(db, start_reading(db), ("extra_subtitles",))}
+# Made once, because load() keeps one recent answer for each of these.
+READ_LIST = {s: list_reader(s) for s in LISTED}
 
 
 def read_folder(db, folder):
@@ -145,6 +148,10 @@ def read_folder(db, folder):
         e["requested"] += r["requested_at"] is not None
         if not deeper:
             e["reason"], e["checked_at"] = r["reason"], r["checked_at"]
+    # Videos right in this folder come with their subtitles, so that they can be opened and fixed there.
+    for f in files_with(db, col, LISTED, "AND f.path >= ? AND f.path < ? AND instr(substr(f.path, ?), '/') = 0",
+                        (start, folder + "0", len(start) + 1)):
+        entries[f["path"][len(start):]]["file"] = f
     return entries
 
 
@@ -161,6 +168,7 @@ def read_replacements(db):
     present = {r["name"] for r in db.execute("PRAGMA table_info(replacements)")}
     action, auto, now_path, seen, stamp = (c if c in present else d for c, d in (
         ("action", "'search'"), ("auto", "0"), ("now_path", "NULL"), ("seen", "NULL"), ("stamp", "NULL")))
+    series = "f.series" if any(r["name"] == "series" for r in db.execute("PRAGMA table_info(files)")) else "NULL"
     offers = {}
     for r in db.execute(f"SELECT r.path, r.sub_path, r.result, {action} AS action, {now_path} AS now_path, {seen} AS seen, "
                         f"{stamp} AS stamp, f.subs_signature FROM replacements r JOIN files f ON f.path = r.path "
@@ -180,13 +188,46 @@ def read_replacements(db):
         offers[p] = offer, unfixable, current
     out["offers"] = {p: offer for p, (offer, _, current) in offers.items() if offer and current}
     out["replacements"] = [dict(r) for r in db.execute(
-        f"SELECT r.path, r.sub_path, r.state, r.result, r.message, r.finished_at, {action} AS action, {auto} AS auto, "
-        "f.title FROM replacements r LEFT JOIN files f ON f.path = r.path WHERE r.state != 'done' "
+        f"SELECT r.id, r.path, r.sub_path, r.state, r.result, r.message, r.finished_at, {action} AS action, {auto} AS auto, "
+        f"f.title, {series} AS series FROM replacements r LEFT JOIN files f ON f.path = r.path WHERE r.state != 'done' "
         "OR r.finished_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day') ORDER BY r.id DESC")]
     if has_table(db, "auto_search"):
         r = db.execute("SELECT waiting, next_at FROM auto_search").fetchone()
         out["auto_search"] = dict(r) if r else None
     return out
+
+
+HISTORY_PAGE = 100
+
+
+def read_history(db, kind, find, offset):
+    """Finished checks and work on subtitles, newest first, one page at a time."""
+    start_reading(db)
+    if not has_table(db, "history"):               # made by the checker when it starts
+        return {"history": [], "more": False}
+    copy = "h.copy" if any(r["name"] == "copy" for r in db.execute("PRAGMA table_info(history)")) else "NULL"
+    where, values = [], []
+    if kind in ("checks", "fixes"):
+        where.append("h.action = 'check'" if kind == "checks" else "h.action != 'check'")
+    if find:
+        where.append("COALESCE(f.title, h.path) LIKE ? ESCAPE '!'")
+        values.append("%" + "".join("!" + c if c in "!%_" else c for c in find) + "%")
+    rows = db.execute(
+        "SELECT h.id, h.at, h.action, h.path, h.sub_path, h.result, h.reason, h.message, h.check_type, h.auto, "
+        f"{copy} AS copy, f.title FROM history h LEFT JOIN files f ON f.path = h.path "
+        + ("WHERE " + " AND ".join(where) if where else "") + " ORDER BY h.at DESC, h.id DESC LIMIT ? OFFSET ?",
+        (*values, HISTORY_PAGE + 1, offset)).fetchall()
+    return {"history": [dict(r) for r in rows[:HISTORY_PAGE]], "more": len(rows) > HISTORY_PAGE}
+
+
+def history_payload(query):
+    kind, find, offset = query.get("kind", ""), query.get("find", "")[:200], query.get("offset", "0")
+    offset = min(int(offset), 1000000) if offset.isascii() and offset.isdigit() else 0
+    try:
+        with _read_lock:
+            return load_live(lambda db: read_history(db, kind, find, offset))
+    except (ResultsError, sqlite3.Error, OSError):
+        raise media.BrowseError(503, "The history could not be read just now. Try again in a moment.")
 
 
 def read_subtitle(db, path, sub_path):
@@ -253,6 +294,9 @@ def results_payload(read, use_sample):
         "now": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "error": None,
     }
+    if read is read_results:                      # before the results, for the same reason as in browse_payload
+        payload["waiting"] = [] if use_sample else media.waiting()
+        payload["replace_waiting"] = [] if use_sample else [d["path"] for d in media.left("replace-requests")]
     try:
         payload.update(load(read, use_sample))
     except ResultsError as e:
@@ -261,16 +305,15 @@ def results_payload(read, use_sample):
         payload["error"] = {"code": "unreadable",
                             "message": f"The results file could not be opened ({e})."}
     if read is read_results:
-        payload["waiting"] = [] if use_sample else media.waiting()
         payload["settings"] = media.settings()
         payload["can_replace"] = not use_sample and media.can_replace()
-        payload["replace_waiting"] = [] if use_sample else [d["path"] for d in media.left("replace-requests")]
     return payload
 
 
 def browse_payload(path, results_only):
     """A folder's entries and what is known about them. With results_only the disk is left alone."""
-    payload = {"path": path}
+    # Read before the results: a request that the checker takes in meanwhile is then in one of the two, not in neither.
+    payload = {"path": path, "waiting": media.waiting()}
     if not results_only:
         payload["entries"] = media.listing(path)
     elif path:
@@ -290,8 +333,13 @@ def browse_payload(path, results_only):
                     "counts": counts, "requested": sum(e["requested"] for e in known)}
     except (ResultsError, sqlite3.Error, OSError):
         payload["results"] = {}  # browsing still works before the first results exist
-    payload["waiting"] = media.waiting()
     return payload
+
+
+def page():
+    # The chosen colors are in the page from the start, so that a dark page does not flash white first.
+    html = (HERE / "index.html").read_text(encoding="utf-8")
+    return html.replace('<html lang="en">', f'<html lang="en" data-theme="{media.settings()["theme"]}">', 1).encode()
 
 
 def ask_for_check(body):
@@ -300,7 +348,7 @@ def ask_for_check(body):
 
 
 def ask_for_settings(body):
-    media.change_settings(body["default_check"])
+    media.change_setting(body["name"], body["value"])
     return {"settings": media.settings()}
 
 
@@ -318,7 +366,7 @@ def ask_for_replacement(body):
 
 
 ACTIONS = {"/api/check": (ask_for_check, ("path", "type")), "/api/replace": (ask_for_replacement, ("path", "sub_path", "action")),
-           "/api/settings": (ask_for_settings, ("default_check",))}
+           "/api/settings": (ask_for_settings, ("name", "value"))}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -327,17 +375,17 @@ class Handler(BaseHTTPRequestHandler):
         query = {k: v[0] for k, v in parse_qs(url.query).items()}
         use_sample = query.get("sample") == "1"
         if url.path == "/":
-            self.reply(200, "text/html; charset=utf-8", (HERE / "index.html").read_bytes())
+            self.reply(200, "text/html; charset=utf-8", page())
         elif url.path == "/api/status":
             self.reply_json(200, results_payload(read_results, use_sample))
         elif url.path == "/api/progress":
             self.reply_json(200, results_payload(read_progress, use_sample))
-        elif url.path == "/api/in-sync":
-            self.reply_json(200, results_payload(read_in_sync, use_sample))
-        elif url.path == "/api/extra-subtitles":
-            self.reply_json(200, results_payload(read_extra_subtitles, use_sample))
+        elif url.path == "/api/files" and query.get("status") in READ_LIST:
+            self.reply_json(200, results_payload(READ_LIST[query["status"]], use_sample))
         elif url.path == "/api/browse":
             self.reply_or_error(lambda: browse_payload(query.get("path", ""), query.get("results") == "1"))
+        elif url.path == "/api/history":
+            self.reply_or_error(lambda: history_payload(query))
         elif url.path == "/healthz":
             self.reply(200, "text/plain", b"ok")
         else:

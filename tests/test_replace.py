@@ -14,6 +14,7 @@ sys.path[:0] = [os.path.dirname(__file__), os.path.dirname(os.path.dirname(__fil
 from make_samples import srt, subtitles
 from subsync import bazarr, media, replace
 from subsync.align import STEP
+from subsync.check import externals, signature
 from subsync.store import Store
 
 KEY = "k" * 32
@@ -122,6 +123,11 @@ class Stand:
         return 204, None
 
 
+def look(path):
+    st = os.stat(path)
+    return None, st.st_size, st.st_mtime, signature(externals(path, True))
+
+
 @pytest.fixture
 def film(tmp_path, monkeypatch):
     lib, conf = tmp_path / "Movies", tmp_path / "config"
@@ -138,15 +144,16 @@ def film(tmp_path, monkeypatch):
     speech = np.zeros(int(1800 / STEP), np.float32)
     for a, b in LINES:
         speech[int(a / STEP):int(b / STEP)] = 1
-    monkeypatch.setattr(replace, "listen", lambda path: speech)
+    heard = []
+    monkeypatch.setattr(replace, "listen", lambda path, starting: heard.append(path) or speech)
     store = Store(str(conf))
     store.add({str(video): (dict(title="Film", kind="movie", library="Movies", series=None, season=None, episode=None,
-                                 episode_end=None), 1, 1, "")})
+                                 episode_end=None), *look(str(video))[1:])})
     fid = store.take(True)["id"]
     store.finish(fid, dict(duration_s=1, status="needs_attention", reason="offset", message="x"),
                  [dict(source="external", sub_path=str(sub), forced=0, status="needs_attention")])
     checked = []
-    worker = replace.Replacer(store, threading.Event(), lambda p: str(lib), checked.append)
+    worker = replace.Replacer(store, threading.Event(), lambda p: str(lib), checked.append, look)
     worker.pause = lambda s: None
     stands = []
 
@@ -164,7 +171,7 @@ def film(tmp_path, monkeypatch):
 
     def last():
         return dict(store.db.execute("SELECT * FROM replacements ORDER BY id DESC").fetchone())
-    film = dict(start=start, press=press, last=last, worker=worker, store=store, sub=sub, checked=checked, video=str(video))
+    film = dict(start=start, press=press, last=last, worker=worker, store=store, sub=sub, checked=checked, heard=heard, video=str(video))
     yield type("Film", (), film)
     for s in stands:
         s.httpd.shutdown()
@@ -184,6 +191,49 @@ def test_old_one_comes_back(film, offers):
     film.worker.one(film.press())
     assert film.last()["result"] == "kept" and film.sub.read_bytes() == old
     assert len(stand.offers) == max(0, len(offers) - 3)
+
+
+def signature_of(film):
+    return film.store.db.execute("SELECT subs_signature FROM files").fetchone()[0]
+
+
+@pytest.mark.parametrize("offers", [[], [("same", text(1, offset=4))]])
+def test_no_listening_without_something_to_compare(film, offers):
+    film.start(offers)
+    film.worker.one(film.press())
+    assert film.last()["result"] == "kept" and not film.heard
+    conf = replace.config.CONFIG_DIR
+    copy = film.last()["copy"]
+    assert open(os.path.join(conf, copy), "rb").read() == film.sub.read_bytes()
+    film.store.db.execute("UPDATE replacements SET copy=NULL")
+    film.store.db.commit()
+    assert Store(conf).db.execute("SELECT copy FROM replacements").fetchone()[0] == copy          # filled in for older rows
+    assert not film.checked and signature_of(film) == look(film.video)[3]          # so the scanner leaves it alone too
+
+
+def test_put_back_is_checked_again_if_something_else_changed(film):
+    film.start([])
+    r = film.press()
+    find = replace.Attempt.search
+
+    def search(self):
+        out = find(self)
+        film.sub.with_name("Film (2001).nl.srt").write_text(text(3))
+        return out
+    replace.ACTIONS["search"] = search
+    try:
+        film.worker.one(r)
+    finally:
+        replace.ACTIONS["search"] = find
+    assert film.checked == [film.video]
+
+
+def test_old_one_was_in_sync_after_all(film):
+    film.sub.write_text(text(1))
+    film.store.db.execute("UPDATE files SET subs_signature=?", (look(film.video)[3],))
+    film.start([("a", text(2, offset=9))])
+    film.worker.one(film.press())
+    assert film.last()["result"] == "kept" and film.sub.read_text() == text(1) and film.checked == [film.video]
 
 
 def test_closer_one_is_kept(film):

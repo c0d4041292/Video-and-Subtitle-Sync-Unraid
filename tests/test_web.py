@@ -105,13 +105,15 @@ def test_results(site):
     db.commit()
     db.close()
     status = site("/api/status")[1]
-    assert status["requested"] == 1 and {f["status"] for f in status["files"]} == {"needs_attention", "could_not_check"}
-    synced = site("/api/in-sync")[1]["files"]
-    assert len(synced) == sum(lib["counts"]["in_sync"] for lib in status["libraries"])
-    extra = site("/api/extra-subtitles")[1]["files"]
-    assert len(extra) == sum(lib["counts"]["extra_subtitles"] for lib in status["libraries"]) == 2
-    assert all(len(f["subtitles"]) > 1 for f in extra)
+    assert status["requested"] == 1 and "files" not in status
+    for kind in ("in_sync", "extra_subtitles", "needs_attention", "could_not_check"):
+        got = site("/api/files?status=" + kind)[1]
+        assert len(got["files"]) == sum(lib["counts"][kind] for lib in status["libraries"]) > 1
+        assert {f["status"] for f in got["files"]} == {kind} and got["last_checked"] == status["last_checked"]
+        assert kind != "extra_subtitles" or all(len(f["subtitles"]) > 1 for f in got["files"])
     assert browse(site, site.movies)[1]["results"]["One (2001)"] == {"counts": {"in_sync": 1}, "requested": 1}
+    inside = browse(site, site.movies + "/One (2001)")[1]["results"]["One (2001).mkv"]["file"]
+    assert inside["path"] == path and inside["status"] == "in_sync" and len(inside["subtitles"]) == 1
     assert site("/api/browse")[1]["results"]["Films"]["counts"] == {"in_sync": 1}
 
 
@@ -209,16 +211,46 @@ def test_progress(site):
 
 def test_settings(site):
     chosen = site.root / "config" / "settings.json"
-    assert site("/api/status")[1]["settings"] == {"default_check": "full"}
-    assert site("/api/settings", {"default_check": "quick"}) == (200, {"settings": {"default_check": "quick"}})
-    assert json.loads(chosen.read_text()) == {"default_check": "quick"} and not list(chosen.parent.glob("*.tmp"))
-    assert site("/api/settings", {"default_check": "full"}, kind="text/plain")[0] == 415
-    for bad in ("other", None, ["quick"], {}):
-        assert site("/api/settings", {"default_check": bad})[0] == 400
-    assert site("/api/status")[1]["settings"] == {"default_check": "quick"}
-    for broken in ("", "[]", '{"default_check": "x"}', '{"default_check": []}'):
+    start = {"default_check": "full", "compact": False, "theme": "system", "videos_at_once": 1}
+    assert site("/api/status")[1]["settings"] == start
+    picked = {}
+    for name, value in (("default_check", "quick"), ("compact", True), ("theme", "dark"), ("videos_at_once", 3)):
+        picked[name] = value
+        assert site("/api/settings", {"name": name, "value": value}) == (200, {"settings": {**start, **picked}})
+        assert json.loads(chosen.read_text()) == picked and not list(chosen.parent.glob("*.tmp"))
+    assert site("/api/settings", {"name": "compact", "value": False}, kind="text/plain")[0] == 415
+    for name, bad in (("default_check", ("other", None, ["quick"], {})), ("compact", ("yes", None, 1, [])),
+                      ("theme", ("pink", None, '"><script>', ["dark"])), ("videos_at_once", (0, 5, -1, "2", 2.0, True, None)),
+                      ("other", (1,)), (None, (1,)), (["theme"], ("dark",))):
+        for value in bad:
+            assert site("/api/settings", {"name": name, "value": value})[0] == 400, (name, value)
+    assert site("/api/status")[1]["settings"] == picked
+    assert '<html lang="en" data-theme="dark">' in server.page().decode()
+    for broken in ("", "[]", '{"default_check": "x"}', '{"default_check": [], "videos_at_once": 99, "more": 1}'):
         chosen.write_text(broken)
-        assert site("/api/status")[1]["settings"] == {"default_check": "full"}
+        assert site("/api/status")[1]["settings"] == start
+
+
+def test_history(site):
+    import sqlite3
+    assert site("/api/history")[0] == 503                          # no results yet
+    db = sqlite3.connect(server.DB_PATH)
+    sample.build().backup(db)
+    assert site("/api/history") == (200, {"history": [], "more": False})
+    db.execute("CREATE TABLE history (id TEXT, at, started_at, action, path, sub_path, result, reason, message, check_type, auto, copy)")
+    add = "INSERT INTO history (id,at,action,path,sub_path,result,auto) VALUES (?,?,?,?,?,?,0)"
+    for n in range(150):
+        db.execute(add, (f"c{n}", f"2026-01-01T00:{n // 60:02}:{n % 60:02}Z", "check", f"/m/Film {n} 100%.mkv", None, "in_sync"))
+    db.execute(add, ("r1", "2026-01-02T00:00:00Z", "sync", "/m/gone.mkv", "/m/gone.srt", "synced"))
+    db.execute(add, ("r2", "2025-01-01T00:00:00Z", "delete", "/m/gone.mkv", "/m/gone.srt", "deleted"))
+    db.commit()
+    first, second = (site(f"/api/history?offset={n}")[1] for n in (0, 100))
+    assert first["more"] and not second["more"] and [len(x["history"]) for x in (first, second)] == [100, 52]
+    assert [first["history"][0]["action"], first["history"][1]["id"], second["history"][-1]["action"]] == ["sync", "c149", "delete"]
+    assert len(site("/api/history?kind=fixes")[1]["history"]) == 2 and len(site("/api/history?kind=checks&offset=100")[1]["history"]) == 50
+    assert len(site("/api/history?find=film%207%20")[1]["history"]) == 1 and len(site("/api/history?find=gone")[1]["history"]) == 2
+    assert site("/api/history?find=1_0")[1]["history"] == [] and len(site("/api/history?find=0%25")[1]["history"]) == 100
+    assert site("/api/history?offset=x&find=%27;")[0] == 200
 
 
 def test_both_kinds_of_check_can_be_asked_for(site):

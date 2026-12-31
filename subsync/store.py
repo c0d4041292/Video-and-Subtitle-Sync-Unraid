@@ -24,6 +24,17 @@ CREATE TABLE IF NOT EXISTS replacements (id INTEGER PRIMARY KEY, path TEXT NOT N
 CREATE TABLE IF NOT EXISTS auto_search (id INTEGER PRIMARY KEY CHECK (id = 1), waiting INTEGER NOT NULL, next_at TEXT);
 PRAGMA user_version = 1;
 """
+# The log of finished checks, which outlives the videos. The page reads the history view, which adds the finished work on
+# subtitles.
+CHECKS = """CREATE TABLE checks (id INTEGER PRIMARY KEY, path TEXT NOT NULL, started_at TEXT, finished_at TEXT NOT NULL,
+  check_type TEXT, status TEXT NOT NULL, reason TEXT, message TEXT)"""
+HISTORY = """CREATE VIEW history AS
+  SELECT 'check-' || id AS id, finished_at AS at, started_at, 'check' AS action, path, NULL AS sub_path, status AS result,
+    reason, message, check_type, 0 AS auto, NULL AS copy FROM checks
+  UNION ALL
+  SELECT 'subtitle-' || id, finished_at, requested_at, action, path, sub_path, result, NULL, message, NULL, auto, copy
+    FROM replacements WHERE state='done' AND finished_at IS NOT NULL"""
+KEEP_PER_VIDEO, KEEP_CHECKS = 10, 50000
 # Added after the first release; older results files get them at start.
 NEW_COLUMNS = {"kind": "TEXT NOT NULL DEFAULT 'movie'", "library": "TEXT", "series": "TEXT", "season": "INTEGER",
                "episode": "INTEGER", "episode_end": "INTEGER"}
@@ -36,9 +47,10 @@ RULES = 3                                 # version of the checking rules, kept 
 CHANGED = ("unclear", "jump")             # results that rules newer than the kept ones may improve
 # Columns of replacements: action is 'search', 'sync' or 'delete'. now_path is the file it ended up with. seen is the
 # timing of every subtitle that was tried, so that it is not searched for again. stamp is the version of now_path, as in
-# subs_signature. Both are NULL in rows from before they existed.
+# subs_signature. copy is the saved copy of the old subtitle, within the data folder. now_path, seen and stamp are NULL in
+# rows from before they existed. Rows are never removed: the finished ones are the page's history.
 ACTION_COLUMNS = {"action": "TEXT NOT NULL DEFAULT 'search'", "auto": "INTEGER NOT NULL DEFAULT 0", "now_path": "TEXT",
-                  "seen": "TEXT", "stamp": "TEXT"}
+                  "seen": "TEXT", "stamp": "TEXT", "copy": "TEXT"}
 SUBTITLE_COLUMNS = {"jump_at_s": "REAL"}
 
 
@@ -65,7 +77,7 @@ def known_paths(folder):
 class Store:
     def __init__(self, folder):
         os.makedirs(folder, exist_ok=True)
-        self.lock = threading.RLock()
+        self.lock, self.folder = threading.RLock(), folder
         self.noted = None
         self.db = sqlite3.connect(os.path.join(folder, "results.db"), timeout=30, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
@@ -82,6 +94,7 @@ class Store:
             self.db.execute(f"UPDATE files SET {NO_PROGRESS}")
             self.db.execute("UPDATE files SET status='pending' WHERE status='checking'")
             self._convert()
+            self._start_log()
 
     def _convert(self):
         """Extra subtitles used to count as needs_attention. Their subtitle rows hold all it takes to sort them again."""
@@ -90,6 +103,29 @@ class Store:
             if rows:
                 self.db.execute("UPDATE files SET status=:status,reason=:reason,message=:message WHERE id=:id",
                                 {**summary(rows), "id": f["id"]})
+        for r in self.db.execute("SELECT id, sub_path FROM replacements WHERE copy IS NULL AND state='done'").fetchall():
+            copy = os.path.join("replaced", str(r["id"]), os.path.basename(r["sub_path"]))
+            if os.path.exists(os.path.join(self.folder, copy)):
+                self.db.execute("UPDATE replacements SET copy=? WHERE id=?", (copy, r["id"]))
+
+    def _start_log(self):
+        """The first time, the log begins with the results that are already there."""
+        if not self.db.execute("SELECT 1 FROM sqlite_master WHERE name='checks'").fetchone():
+            self.db.execute(CHECKS)
+            self.db.execute("INSERT INTO checks (path,finished_at,check_type,status,reason,message) SELECT path,checked_at,"
+                            "check_type,status,reason,message FROM files WHERE checked_at IS NOT NULL AND status NOT IN "
+                            "('pending','checking') ORDER BY checked_at")
+            self.db.execute("CREATE INDEX checks_path ON checks(path, id)")
+            self.db.execute("CREATE INDEX checks_time ON checks(finished_at)")
+        self.db.execute("DROP VIEW IF EXISTS history")     # it may have changed since
+        self.db.execute(HISTORY)
+
+    def _log(self, cols):
+        self.db.execute("INSERT INTO checks (path,started_at,finished_at,check_type,status,reason,message) SELECT path,"
+                        "check_started_at,:checked_at,:check_type,:status,:reason,:message FROM files WHERE id=:id", cols)
+        self.db.execute("DELETE FROM checks WHERE id IN (SELECT id FROM checks WHERE path=(SELECT path FROM files WHERE id=?) "
+                        "ORDER BY id DESC LIMIT -1 OFFSET ?)", (cols["id"], KEEP_PER_VIDEO))
+        self.db.execute("DELETE FROM checks WHERE id <= (SELECT id FROM checks ORDER BY id DESC LIMIT 1 OFFSET ?)", (KEEP_CHECKS,))
 
     def scan(self, **kw):
         kw["heartbeat_at"] = now()
@@ -165,6 +201,7 @@ class Store:
     def finish(self, fid, cols, rows):
         cols = {"english_subtitles": None, "check_type": "full", **cols, "checked_at": now(), "rules": RULES, "id": fid}
         with self.lock, self.db:
+            self._log(cols)
             self.db.execute("UPDATE files SET duration_s=:duration_s,status=:status,reason=:reason,message=:message,"
                             "checked_at=:checked_at,english_subtitles=:english_subtitles,check_type=:check_type,"
                             f"rules=:rules,{NO_PROGRESS} WHERE id=:id", cols)
@@ -176,6 +213,21 @@ class Store:
             for r in rows:
                 self.db.execute(f"INSERT INTO subtitles (file_id,{','.join(r)}) VALUES (?{',?' * len(r)})",
                                 (fid, *r.values()))
+
+    def still_holds(self, path, before, found):
+        """The same subtitle was put back, so the kept result goes for the files as they are now. before and found: as
+        for add(). Returns False if there was a check in between, or one is waiting or running."""
+        with self.lock, self.db:
+            return self.db.execute("UPDATE files SET subs_signature=? WHERE path=? AND size_bytes=? AND mtime=? AND "
+                                   "subs_signature=? AND status NOT IN ('pending','checking')",
+                                   (found[3], path, *before[1:])).rowcount == 1
+
+    def is_current(self, path, found):
+        """Whether the kept result is about the files as they are now."""
+        with self.lock:
+            r = self.db.execute("SELECT size_bytes,mtime,subs_signature FROM files WHERE path=? AND "
+                                "status NOT IN ('pending','checking')", (path,)).fetchone()
+            return r is not None and tuple(r) == tuple(found[1:])
 
     def add_replacement(self, path, sub_path, action="search", auto=False):
         """Work on a subtitle. Ignored if some is under way for this video, or the subtitle is not in the results."""
