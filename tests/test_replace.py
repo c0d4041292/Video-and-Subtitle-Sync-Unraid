@@ -42,6 +42,7 @@ class Stand:
     def __init__(self, folder, offers, known=True):
         self.folder, self.offers, self.jobs, self.log = folder, list(offers), [], []
         self.down, self.history = set(), []
+        self.listed, self.copies, self.missing = "Film (2001).mkv", 1, set()
         self.sub = "/elsewhere/Film (2001)/Film (2001).en.srt"
         if known:
             self.history.append(self.row("old", self.sub))
@@ -87,14 +88,16 @@ class Stand:
         self.log.append(what)
         if what in self.down:
             return 500, None
+        if what in self.missing:
+            return 404, "Movie not found"
         if what == "GET system/status":
             return 200, {"data": {"bazarr_version": "1.6.2"}}
         if what == "GET system/jobs":
             return 200, {"data": self.jobs[-10:]}
         if what == "GET movies":
             subs = [dict(path=p, code2="en", forced=False, hi=False) for p in [self.sub] if os.path.exists(self.real(p))]
-            film = dict(radarrId=7, title="Film", profileId=1, path="/elsewhere/Film (2001)/Film (2001).mkv", subtitles=subs)
-            return 200, {"data": [film]}
+            film = dict(radarrId=7, title="Film", profileId=1, path="/elsewhere/Film (2001)/" + self.listed, subtitles=subs)
+            return 200, {"data": [film] * self.copies}
         if what == "GET series":
             return 200, {"data": []}
         if what == "GET movies/history":
@@ -410,6 +413,28 @@ def test_pause_doubles_until_a_search_works(film, monkeypatch):
     film.sub.write_bytes(old)
     film.worker.one(film.press())
     assert film.last()["result"] == "kept" and film.worker.troubles == 0 and film.worker.auto_after == 0
+
+
+@pytest.mark.parametrize("change, says", [
+    (dict(listed="Other.mkv"), 'another file for this movie: "Other.mkv"'), (dict(copies=0), "does not have this video"),
+    (dict(copies=2), "more than once"), (dict(missing={"POST movies/blacklist"}), "could not find this video")])
+def test_failure_about_one_video_is_skipped_without_a_pause(film, monkeypatch, change, says):
+    stand, old = film.start([]), film.sub.read_bytes()
+    vars(stand).update(change)
+    monkeypatch.setattr(replace.config, "AUTO_SEARCHES", 300)
+    film.worker.automatic()
+    film.worker.one(film.store.replacement("waiting"))
+    r = film.last()
+    assert r["result"] == "failed" and says in r["message"] and film.sub.read_bytes() == old
+    assert film.worker.troubles == 0 and film.worker.auto_after == 0 and film.store.replacement("waiting") is None
+    if "missing" in change:
+        return
+    film.store.db.execute("UPDATE replacements SET requested_at='2020-01-01T00:00:00Z'")
+    film.worker.automatic()
+    assert film.store.replacement("waiting") is None
+    film.store.db.execute("UPDATE replacements SET finished_at='2020-01-01T00:00:00Z'")
+    film.worker.automatic()
+    assert film.store.replacement("waiting") is not None               # it may have been put right after a week
 
 
 def test_throttled_sites_pause_searches_even_if_the_sync_works(film, monkeypatch):
