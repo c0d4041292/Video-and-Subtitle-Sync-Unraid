@@ -795,3 +795,90 @@ def test_a_video_that_is_gone_is_taken_off_the_list(small, monkeypatch):
         app.one(st, r["id"], r["path"])
         rows = st.db.execute("SELECT status, reason FROM files WHERE id=?", (r["id"],)).fetchall()
         assert [x[:] for x in rows] == ([("could_not_check", "read_error")] if (root / "away").exists() else [])
+
+
+def test_order_of_the_scan(small, monkeypatch):
+    root, st, seen = small
+    names = ["Shows/One/e1.mkv", "Shows/One/e2.mkv", "Shows/Two/e1.mkv", "Anime/Three/e1.mkv"]
+    for n, (size, day, _) in zip(names, facts := [(30, 3, 50.0), (10, 1, 90.0), (40, 4, 0.0), (20, 2, 20.0)]):
+        p = root / "tv" / n
+        p.write_text("x" * size), os.utime(p, (1e9 + day, 1e9 + day))
+    lengths = {str(root / "tv" / n): f[2] for n, f in zip(names, facts)}
+    looked = []
+    monkeypatch.setattr(media, "runtime", lambda p: looked.append(p) or lengths[p])
+    settings = root / "config/settings.json"
+
+    def order(name):
+        settings.write_text(json.dumps(dict(scan_order=name)))
+        with st.db:
+            st.db.execute("UPDATE files SET status='pending', requested_at=NULL")
+        seen.clear()
+        app.work(st, True)
+        return [names.index(x) for x in seen]
+    settings.write_text("{}")
+    app.scan(st)
+    assert [names.index(x) for x in seen] == [3, 0, 1, 2]              # as before
+    assert order("size_big") == [2, 0, 3, 1] and order("size_small") == [1, 3, 0, 2]
+    assert order("added_new") == [2, 0, 3, 1] and order("added_old") == [1, 3, 0, 2]
+    assert order("other") == order(["path"]) == [3, 0, 1, 2]
+
+    with st.db:
+        st.db.execute("UPDATE files SET duration_s=NULL, status='pending'")
+    app.runtimes(st, set())
+    assert not looked                                                 # only for the orders that need it
+    settings.write_text('{"scan_order": "runtime_short"}')
+    os.unlink(root / "tv" / names[1])
+    monkeypatch.setattr(media, "runtime", lambda p: looked.append(p) or os.stat(p) and lengths[p])
+    app.runtimes(st, missing := set())
+    app.runtimes(st, missing)
+    assert len(looked) == 4 and missing == {str(root / "tv" / names[1])}
+    st.set_runtimes({str(root / "tv" / names[1]): 90.0})
+    seen.clear(), app.work(st, True)
+    assert [names.index(x) for x in seen] == [3, 0, 1, 2]              # one with no known runtime goes last
+    st.set_runtimes(lengths)
+    with st.db:
+        st.db.execute("UPDATE files SET status='pending'")
+    st.set_runtimes(lengths)
+    settings.write_text('{"scan_order": "runtime_long"}')
+    st.request([str(root / "tv" / names[3])])
+    seen.clear(), app.work(st, True)
+    assert [names.index(x) for x in seen] == [3, 1, 0, 2]              # what someone asked for still goes first
+
+
+def test_order_changes_while_scanning(small, monkeypatch):
+    root, st, seen = small
+    for n, name in enumerate(("One/e1", "One/e2", "Two/e1")):
+        (root / f"tv/Shows/{name}.mkv").write_text("x" * (n + 1)), os.utime(root / f"tv/Shows/{name}.mkv", (1e9, 1e9))
+    plain = app.one
+
+    def fake(s, i, p, kind="full"):
+        plain(s, i, p, kind)
+        (root / "config/settings.json").write_text('{"scan_order": "size_big"}')
+    monkeypatch.setattr(app, "one", fake)
+    app.scan(st)
+    assert seen == ["Anime/Three/e1.mkv", "Shows/Two/e1.mkv", "Shows/One/e2.mkv", "Shows/One/e1.mkv"]
+
+
+def test_date_added_survives_a_rewrite(tmp_path):
+    st, name = Store(str(tmp_path)), describe("/movies/a.mkv", "/movies")
+    added = lambda: st.db.execute("SELECT added FROM files").fetchone()[0]
+    for size, mtime, want in ((1, 50, 50), (2, 90, 50), (3, 20, 20)):
+        st.add({"/movies/a.mkv": (name, size, mtime, "")})
+        assert added() == want
+    with st.db:
+        st.db.execute("ALTER TABLE files DROP COLUMN added")
+    st.db.close()
+    st = Store(str(tmp_path))                                         # made by the version before
+    assert added() == 20
+
+
+def test_runtime(tmp_path):
+    for name, extra in (("a.mkv", []), ("a.mp4", []), ("front.mp4", ["-movflags", "+faststart"]), ("a.avi", ["-c:v", "mpeg4"]), ("a.ts", [])):
+        ff("-f", "lavfi", "-i", "color=s=64x36:r=5:d=70", *extra, tmp_path / name)
+        assert abs(media.runtime(str(tmp_path / name)) - 70) < 1.5, name
+    data = (tmp_path / "a.mkv").read_bytes()
+    for n in (0, 3, 40, 200, 400):                                    # cut off or not a video at all
+        (tmp_path / "b.mkv").write_bytes(data[:n])
+        assert media.runtime(str(tmp_path / "b.mkv")) in (0, pytest.approx(70, abs=1.5))
+    with pytest.raises(OSError):
+        media.runtime(str(tmp_path / "gone.mkv"))

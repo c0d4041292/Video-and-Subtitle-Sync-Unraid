@@ -168,11 +168,13 @@ def whole(text, otherwise, least=1):
         return otherwise
 
 
+SCAN_ORDERS = ("path", "added_new", "added_old", "size_big", "size_small", "runtime_short", "runtime_long")
 SETTINGS = {
     "default_check": (CHECK_TYPES[0], lambda v: v in CHECK_TYPES),
     "compact": (False, lambda v: isinstance(v, bool)),
     "theme": ("system", lambda v: v in ("system", "light", "dark")),
     "videos_at_once": (min(whole(os.environ.get("WORKERS"), 1), MAX_AT_ONCE), lambda v: type(v) is int and 1 <= v <= MAX_AT_ONCE),
+    "scan_order": ("path", lambda v: v in SCAN_ORDERS),
     "auto_searches": (min(whole(os.environ.get("AUTO_SEARCHES"), 0, 0), MAX_AUTO), lambda v: type(v) is int and 0 <= v <= MAX_AUTO),
 }
 _settings_lock = threading.Lock()

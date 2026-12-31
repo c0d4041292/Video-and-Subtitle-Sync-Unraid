@@ -33,6 +33,20 @@ def probe(path):
     return json.loads(p.stdout)
 
 
+def runtime(path):
+    """The length in seconds, reading as little as possible. 0 if the file does not say."""
+    try:
+        t = mkv.runtime(path)
+    except mkv.Unusable:
+        try:
+            p = subprocess.run(["ffprobe", "-v", "error", "-probesize", "100000", "-analyzeduration", "0", "-of", "csv=p=0",
+                                "-show_entries", "format=duration", path], capture_output=True, text=True, errors="replace", timeout=60)
+            t = float(p.stdout.strip())
+        except (ValueError, subprocess.TimeoutExpired):
+            return 0.0
+    return t if 0 < t < 1e6 else 0.0              # also refuses "not a number"
+
+
 def spoken_language(s):
     """'en', another code, or None when the track does not say."""
     tag = (s.get("tags", {}).get("language") or "").lower()

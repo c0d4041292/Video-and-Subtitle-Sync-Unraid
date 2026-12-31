@@ -113,6 +113,7 @@ def read_results(db):
             f"SELECT COUNT(*) FROM files WHERE {col['requested_at']} IS NOT NULL").fetchone()[0],
         **read_replacements(db),
         "arrivals": read_arrivals(db),
+        "runtimes": dict(db.execute("SELECT COUNT(*) AS waiting, COUNT(duration_s) AS known FROM files WHERE status = 'pending'").fetchone()),
     }
 
 

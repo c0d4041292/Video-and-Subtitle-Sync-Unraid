@@ -3,10 +3,11 @@
 mkvmerge and ffmpeg both list every subtitle line in that index (the "cues"), with its place in the file. The lines are
 small, so fetching them all takes little reading. Anything unusual raises Unusable, and the whole file is read instead."""
 import os
+import struct
 import zlib
 
 SEGMENT, SEEKHEAD, SEEK, SEEK_ID, SEEK_POS = 0x18538067, 0x114D9B74, 0x4DBB, 0x53AB, 0x53AC
-INFO, SCALE, TRACKS, ENTRY = 0x1549A966, 0x2AD7B1, 0x1654AE6B, 0xAE
+INFO, SCALE, LENGTH, TRACKS, ENTRY = 0x1549A966, 0x2AD7B1, 0x4489, 0x1654AE6B, 0xAE
 NUMBER, KIND, ENCODINGS, ENCODING, SCOPE, ENC_TYPE, COMPRESSION, ALGO, SETTINGS = (
     0xD7, 0x83, 0x6D80, 0x6240, 0x5032, 0x5033, 0x5034, 0x4254, 0x4255)
 CUES, POINT, TIME, POSITIONS, TRACK, CLUSTER_AT, INSIDE, LASTS = 0x1C53BB6B, 0xBB, 0xB3, 0xB7, 0xF7, 0xF1, 0xF0, 0xB2
@@ -55,6 +56,28 @@ def _parts(b):
 
 def _int(b):
     return int.from_bytes(b, "big")
+
+
+def runtime(path):
+    """The length of the film in seconds, from the start of the file only."""
+    with open(path, "rb", buffering=0) as f:
+        b = f.read(65536)
+    _, size, i = _head(b)
+    kind, i = _number(b, i + size, True)
+    if kind != SEGMENT or i >= len(b) or not b[i]:
+        raise Unusable("not a Matroska file")
+    i += 9 - b[i].bit_length()                    # the segment's own length may be unknown
+    while True:
+        kind, size, i = _head(b, i)
+        if kind == CLUSTER or i + size > len(b):
+            raise Unusable("no length near the start")
+        if kind == INFO:
+            info = dict(_parts(b[i:i + size]))
+            raw = info.get(LENGTH, b"")
+            if len(raw) not in (4, 8):
+                raise Unusable("no length given")
+            return struct.unpack(">f" if len(raw) == 4 else ">d", raw)[0] * _int(info.get(SCALE, b"\x0f\x42\x40")) / 1e9
+        i += size
 
 
 class File:
