@@ -30,8 +30,19 @@ def probe(path):
     return json.loads(p.stdout)
 
 
+def spoken_language(s):
+    """'en', another code, or None when the track does not say."""
+    tag = (s.get("tags", {}).get("language") or "").lower()
+    if tag in ("", "und", "unk", "mis", "zxx"):
+        return None
+    return "en" if tag.split("-")[0] in ("en", "eng", "english") else tag
+
+
 def pick_audio(streams):
+    """The English track to listen to, or one with no language given if none is marked English."""
     audio = [s for s in streams if s.get("codec_type") == "audio"]
+    english = [s for s in audio if spoken_language(s) == "en"]
+    audio = english or [s for s in audio if spoken_language(s) is None]
 
     def rank(s):
         d, title = s.get("disposition", {}), s.get("tags", {}).get("title", "").lower()
@@ -58,9 +69,10 @@ class Vad:
         return p.reshape(-1)
 
 
-def read(path, info, audio, tmp):
-    """One pass over the file: returns speech probabilities and {stream index: cues}."""
-    subs = [s for s in info["streams"] if s.get("codec_type") == "subtitle"]
+def read(path, subs, audio, tmp):
+    """One pass over the file: returns speech probabilities and {stream index: cues}.
+
+    A text track with no language given that turns out not to be English gets None instead of cues."""
     text = [s for s in subs if s.get("codec_name") in TEXT_CODECS]
     image = [s for s in subs if s.get("codec_name") in IMAGE_CODECS]
     try:
@@ -74,7 +86,11 @@ def read(path, info, audio, tmp):
             os.unlink(os.path.join(tmp, f))
         text, image = [], []
         speech = _pass(path, audio, text, image, tmp)
-    cues = {s["index"]: read_text(os.path.join(tmp, f"{s['index']}.srt")) for s in text}
+    cues = {}
+    for s in text:
+        f = os.path.join(tmp, f"{s['index']}.srt")
+        foreign = spoken_language(s) is None and not looks_english(f)
+        cues[s["index"]] = None if foreign else read_text(f)
     if image:
         by_pos = image_cues(os.path.join(tmp, "image.mks"))
         cues.update({s["index"]: by_pos.get(n, []) for n, s in enumerate(image)})
@@ -130,12 +146,12 @@ def _sec(g):
     return int(g[0] or 0) * 3600 + int(g[1]) * 60 + int(g[2]) + int(g[3].ljust(3, "0")) / 1000
 
 
-def read_text(path):
-    """Times of spoken lines. Sound descriptions such as [door slams] and songs are left out."""
+def _load(path):
     try:
-        raw = open(path, "rb").read(20_000_000)
+        with open(path, "rb") as f:
+            raw = f.read(20_000_000)
     except FileNotFoundError:
-        return []
+        return ""
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
         s = raw.decode("utf-16", "replace")
     else:
@@ -143,7 +159,28 @@ def read_text(path):
             s = raw.decode("utf-8-sig")
         except UnicodeDecodeError:
             s = raw.decode("latin-1")
-    s = s.replace("\r\n", "\n").replace("\r", "\n")
+    return s.replace("\r\n", "\n").replace("\r", "\n")
+
+
+# Everyday English words that are not also common words in other languages.
+_ENGLISH = set("the you and is it of that what this have are your with not was we they know just get there here "
+               "don't i'm it's you're can't".split())
+
+
+def looks_english(path):
+    """A guess from the words, for subtitles that do not say their language. Unsure counts as English."""
+    if path.lower().endswith((".sup", ".idx")):       # pictures, no words to look at
+        return True
+    s = _load(path)
+    words = re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?", re.sub(r"<[^>]*>|\{[^}]*\}", "", s).lower())
+    if len(words) < 100:
+        return True
+    return sum(w in _ENGLISH for w in words) / len(words) >= 0.08
+
+
+def read_text(path):
+    """Times of spoken lines. Sound descriptions such as [door slams] and songs are left out."""
+    s = _load(path)
     cues = []
     if path.lower().endswith((".ass", ".ssa")):
         for m in _ASS.finditer(s):

@@ -1,5 +1,6 @@
 """Check one movie or episode: every embedded and separate subtitle against its audio."""
 import os
+import re
 import tempfile
 
 from . import config, media
@@ -34,8 +35,11 @@ def externals(path, only_video):
     return found
 
 
+RULES = "2"                # raise when results from older versions should be checked again
+
+
 def signature(subs):
-    out = []
+    out = [f"rules {RULES}"]
     for s in subs:
         try:
             st = os.stat(s)
@@ -45,11 +49,23 @@ def signature(subs):
     return "|".join(out)
 
 
+# "hi" is left out because it usually means "hearing impaired"; the words then decide.
+_CODES = set("ar bg bn bs ca cs da de el es et eu fa fi fr gl he hr hu id is it ja ka ko lt lv mk ms nb nl no pb pl pt "
+             "ro ru sk sl sq sr sv ta te th tr uk ur vi zh ara bul cat ces chi cze dan deu dut ell est fas fin fra fre "
+             "ger glg gre heb hin hrv hun ind ita jpn kor lav lit mac may msa nld nob nor per pol por ron rum rus slk "
+             "slo slv spa srp swe tam tel tha tur ukr urd vie zho".split())
+_NAMES = set("arabic bulgarian chinese croatian czech danish dutch finnish french german greek hebrew hindi hungarian "
+             "indonesian italian japanese korean norwegian polish portuguese romanian russian serbian slovak spanish "
+             "swedish thai turkish ukrainian vietnamese".split())
+
+
 def _ext_tags(path, sub):
+    """Language ('en', another one, or None if the name does not say) and whether it is a forced track."""
     s, e = os.path.splitext(os.path.basename(path))[0], os.path.splitext(os.path.basename(sub))[0]
-    parts = (e[len(s):] if e.startswith(s) else e.replace("_", ".")).lower().split(".")
-    lang = next((p for p in parts if 2 <= len(p) <= 3 and p.isalpha() and p not in ("sdh", "cc", "hi")), None)
-    return lang, int("forced" in parts)
+    rest = e[len(s):] if e.startswith(s) else e
+    parts = [p for p in re.split(r"[^a-z]+", rest.lower()) if p]
+    lang = next((p for p in parts if p in _CODES or p in _NAMES or p in ("en", "eng", "english")), None)
+    return "en" if lang in ("eng", "english") else lang, int("forced" in parts)
 
 
 def _secs(x):
@@ -61,10 +77,14 @@ def _side(x):
     return "late" if x > 0 else "early"
 
 
+def _state(x):
+    return "in sync" if abs(x) <= config.THRESHOLD_S else f"{_secs(x)} {_side(x)}"
+
+
 def judge(speech, cues, row):
     """Fill in the result columns of one subtitle row."""
     row.update(status="could_not_check", reason=None, message=None, offset_s=None, drift_s=None,
-               max_offset_s=None, confidence=None, confidence_level=None)
+               max_offset_s=None, jump_at_s=None, confidence=None, confidence_level=None)
     if row.pop("unsupported", False):
         return dict(row, reason="unsupported_subtitle", message="This subtitle type cannot be read yet.")
     if len(cues) < config.MIN_CUES:
@@ -86,8 +106,10 @@ def judge(speech, cues, row):
         return dict(row, reason="drift", message=f"The timing drifts by {_secs(r.drift_s)} from start to end. At its "
                     f"worst the subtitles are {_secs(r.max_offset_s)} {_side(r.max_offset_s)}.")
     if r.kind == "jump":
-        return dict(row, reason="jump", message=f"The timing changes suddenly partway through. At its worst the "
-                    f"subtitles are {_secs(r.max_offset_s)} {_side(r.max_offset_s)}.")
+        row["jump_at_s"] = round(r.jump_at_s)
+        at = f"{int(r.jump_at_s // 3600)}:{int(r.jump_at_s % 3600 // 60):02}"
+        return dict(row, reason="jump", message=f"The subtitles start {_state(r.before_s)}. Around {at} (h:mm) the "
+                    f"timing changes, and after that they are {_state(r.after_s)}.")
     return dict(row, reason="offset", message=f"The subtitles are {_secs(r.offset_s)} {_side(r.offset_s)}.")
 
 
@@ -97,27 +119,36 @@ def check(path, subs):
     streams = info.get("streams", [])
     duration = float(info.get("format", {}).get("duration") or 0) or None
     base = dict(duration_s=duration, status="could_not_check", reason=None, message=None)
-    embedded = [s for s in streams if s.get("codec_type") == "subtitle"]
-    audio = media.pick_audio(streams)
-    if not embedded and not subs:
+    tracks = [s for s in streams if s.get("codec_type") == "subtitle"]
+    embedded = [s for s in tracks if media.spoken_language(s) in ("en", None)]
+    named = [(p, *_ext_tags(path, p)) for p in subs]
+    external = [(p, lang, forced) for p, lang, forced in named if lang == "en" or lang is None and media.looks_english(p)]
+    none = dict(base, reason="no_english_subtitles", message="This video has subtitles, but none in English."), []
+    if not tracks and not subs:
         return dict(base, reason="no_subtitles", message="This video has no subtitles."), []
-    if not audio:
+    if not embedded and not external:
+        return none
+    if not any(s.get("codec_type") == "audio" for s in streams):
         return dict(base, reason="no_audio", message="This file has no audio track."), []
+    audio = media.pick_audio(streams)
+    if not audio:
+        return dict(base, reason="no_english_audio", message="This video has no English audio track."), []
 
     with tempfile.TemporaryDirectory(prefix="subsync-") as tmp:
-        speech, cues = media.read(path, info, audio, tmp)
+        speech, cues = media.read(path, embedded, audio, tmp)
     if duration and len(speech) * 512 / 16000 < duration * 0.9 - 60:
         return dict(base, reason="read_error", message="The audio stops well before the end of the file."), []
 
     rows = []
     for s in embedded:
+        if cues.get(s["index"], []) is None:
+            continue                              # the words turned out not to be English
         tags = s.get("tags", {})
         rows.append(judge(speech, cues.get(s["index"], []), dict(
             source="embedded", stream_index=s["index"], sub_path=None, codec=s.get("codec_name"),
             language=tags.get("language"), title=tags.get("title"), forced=int(bool(s["disposition"].get("forced"))),
             unsupported=s["index"] not in cues)))
-    for p in subs:
-        lang, forced = _ext_tags(path, p)
+    for p, lang, forced in external:
         row = dict(source="external", stream_index=None, sub_path=p, language=lang, title=None, forced=forced,
                    codec=os.path.splitext(p)[1][1:].lower())
         try:
@@ -125,14 +156,25 @@ def check(path, subs):
         except OSError:
             found, row["unsupported"] = [], True
         rows.append(judge(speech, found, row))
-    return dict(base, **summary(rows)), rows
+    return (dict(base, **summary(rows)), rows) if rows else none
 
 
 def summary(rows):
+    count = sum(not r["forced"] for r in rows)
+    out = dict(_timing(rows), english_subtitles=count)
+    if count > 1:
+        extra = f"This video has {count} English subtitles."
+        out["message"] = f"{out['message']} {extra}" if out["message"] else extra + " Their timing is fine."
+        if out["status"] != "needs_attention":
+            out.update(status="needs_attention", reason="multiple_subtitles")
+    return out
+
+
+def _timing(rows):
     bad = [r for r in rows if r["status"] == "needs_attention"]
     if bad:
         w = max(bad, key=lambda r: abs(r["max_offset_s"]))
-        more = f" {len(bad)} of {len(rows)} subtitles need attention." if len(rows) > 1 else ""
+        more = f" {len(bad)} of {len(rows)} subtitles are out of sync." if len(rows) > 1 else ""
         return dict(status="needs_attention", reason=w["reason"], message=w["message"] + more)
     if any(r["status"] == "in_sync" for r in rows):
         return dict(status="in_sync", reason=None, message=None)

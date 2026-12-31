@@ -1,4 +1,5 @@
 """Known-answer tests. Needs ffmpeg and espeak-ng. Run: python -m pytest tests"""
+import json
 import os
 import shutil
 import sqlite3
@@ -13,7 +14,7 @@ sys.path[:0] = [os.path.dirname(__file__), os.path.dirname(os.path.dirname(__fil
 from make_samples import movie, srt, subtitles
 from subsync import config, media
 from subsync import __main__ as app
-from subsync.check import check, externals
+from subsync.check import _ext_tags, check, externals, summary
 from subsync.names import describe
 from subsync.store import SCHEMA, Store
 
@@ -49,21 +50,24 @@ def test_many_subtitles_one_movie(lib):
     ff("-f", "lavfi", "-i", "color=s=64x36:r=2:d=2700", "-i", wav, "-i", good, "-i", late, "-i", forced,
        "-map", 0, "-map", 1, "-map", 2, "-map", 3, "-map", 4, "-c:v", "libx264", "-preset", "ultrafast",
        "-ac", 6, "-c:a", "ac3", "-c:s:0", "srt", "-c:s:1", "ass", "-c:s:2", "srt", "-disposition:s:2", "forced",
-       "-metadata:s:s:0", "language=eng", out)
+       "-metadata:s:s:0", "language=eng",
+       "-metadata:s:a:0", "language=eng", out)
+    write(d / "Movie One (2001).de.srt", srt(subtitles(lines, 4)))
     write(d / "Movie One (2001).en.srt", srt(subtitles(lines, 4, speed=F / 25)))
-    write(d / "Movie One (2001).de.forced.srt", srt(subtitles(lines, 4, cuts=[(1300, -6)])))
+    write(d / "Movie One (2001).eng.hi.srt", srt(subtitles(lines, 4, cuts=[(1300, -6)])))
     before = out.stat()
     cols, rows = check(str(out), externals(str(out), True))
     assert (before.st_size, before.st_mtime_ns) == (out.stat().st_size, out.stat().st_mtime_ns)
-    got = {(r["source"], r["stream_index"] or r["language"]): r for r in rows}
+    got = {(r["source"], r["stream_index"] or os.path.basename(r["sub_path"]).split(".")[1]): r for r in rows}
     a, b, c = (got["embedded", i] for i in (2, 3, 4))
     assert a["status"] == "in_sync" and a["language"] == "eng" and abs(a["offset_s"]) < 0.25
     assert b["reason"] == "offset" and abs(b["offset_s"] - 3) < 0.25
     assert c["reason"] == "too_few_lines" and c["forced"] == 1
-    pal, cut = got["external", "en"], got["external", "de"]
+    pal, cut = got["external", "en"], got["external", "eng"]
     assert pal["reason"] == "drift" and abs(pal["drift_s"] + 2700 * (1 - F / 25)) < 2
-    assert cut["reason"] == "jump" and abs(cut["max_offset_s"] + 6) < 0.3 and cut["forced"] == 1
-    assert cols["status"] == "needs_attention"
+    assert cut["reason"] == "jump" and abs(cut["max_offset_s"] + 6) < 0.3 and abs(cut["jump_at_s"] - 1300) < 200
+    assert "start in sync" in cut["message"] and "seconds early" in cut["message"] and len(rows) == 5
+    assert cols["status"] == "needs_attention" and cols["english_subtitles"] == 4 and "4 English subtitles" in cols["message"]
 
 
 def test_delayed_audio_track(lib):
@@ -130,11 +134,13 @@ def test_show_called_extras_is_kept(tmp_path, monkeypatch):
         os.utime(tmp_path / p, (1e9, 1e9))
     monkeypatch.setattr(config, "MEDIA_PATHS", [str(tmp_path)])
     monkeypatch.setattr(config, "CONFIG_DIR", str(tmp_path / "none"))
-    assert sorted(os.path.basename(x) for x in app.list_movies()[0]) == ["e1.mkv", "s0.mkv"]
+    assert sorted(os.path.basename(x) for x in app.list_videos()[0]) == ["e1.mkv", "s0.mkv"]
 
 
 @pytest.mark.parametrize("root, path, want", [
-    ("/movies", "Film (2009)/Film (2009) S01E01.mkv", ("movie", None, None, None, None, "Film (2009) S01E01")),
+    ("/movies", "Film (2009)/Film (2009) S01E01.mkv", ("movie", None, None, None, None, "Film (2009)")),
+    ("/movies", "A/1984 (1984) {edition-Final Cut} - [Remux-2160p] [AC3-2.0].mkv", ("movie", None, None, None, None, "1984 (1984) - Final Cut")),
+    ("/movies", "A/No Year.mkv", ("movie", None, None, None, None, "No Year")),
     ("/tv/TVShows", "Show (2010)/Season 01/Show (2010) - S01E02 - Pilot.mkv", ("episode", "Show (2010)", 1, 2, None, "Show (2010) S01E02")),
     ("/tv/TVShows", "Show/Season 1/Show - S01E01-E02 - A 720p.mkv", ("episode", "Show", 1, 1, 2, "Show S01E01-E02")),
     ("/tv/TVShows", "Show/s/show.s01e01e02.720p.mkv", ("episode", "Show", 1, 1, 2, "Show S01E01-E02")),
@@ -157,7 +163,7 @@ def test_old_results_file_is_upgraded(tmp_path):
     db.execute("INSERT INTO files (path,title,size_bytes,mtime,subs_signature,status) VALUES ('/movies/a.mkv','a',1,1,'','in_sync')")
     db.commit(), db.close()
     st = Store(str(tmp_path))
-    st.sync_list({"/movies/a.mkv": (describe("/movies/a.mkv", "/movies"), 1, 1, "")}, lambda p: False)
+    st.add({"/movies/a.mkv": (describe("/movies/a.mkv", "/movies"), 1, 1, "")})
     r = st.db.execute("SELECT * FROM files").fetchone()
     assert (r["status"], r["kind"], r["library"]) == ("in_sync", "movie", "Movies")
 
@@ -204,7 +210,11 @@ def test_scan_keeps_results_and_retries_changes(tmp_path, monkeypatch):
     assert files() == {"A (2000)": "could_not_check", "B": "could_not_check"}
     assert st.db.execute("SELECT DISTINCT reason FROM files").fetchone()[0] == "read_error"
     seen = []
-    monkeypatch.setattr(app, "one", lambda s, i, p: seen.append(os.path.basename(p)))
+
+    def fake(s, i, p):
+        seen.append(os.path.basename(p))
+        s.finish(i, dict(duration_s=1, status="in_sync", reason=None, message=None), [])
+    monkeypatch.setattr(app, "one", fake)
     app.scan(st)
     assert seen == []                                             # nothing changed
     (root / "A (2000)" / "Subs" / "English.srt").write_text("x")
@@ -218,6 +228,113 @@ def test_scan_keeps_results_and_retries_changes(tmp_path, monkeypatch):
     root.rmdir()
     shutil.move(tmp_path / "gone", root)
     (root / "B" / "B.mkv").unlink()
-    (conf / "only.txt").write_text("a (2000)\n")
     app.scan(st)
     assert list(files()) == ["A (2000)"]
+
+
+@pytest.fixture
+def small(tmp_path, monkeypatch):
+    for p in ("tv/Shows/One/e1.mkv", "tv/Shows/One/e2.mkv", "tv/Shows/Two/e1.mkv", "tv/Anime/Three/e1.mkv", "secret/x.mkv"):
+        (tmp_path / p).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / p).write_text("")
+        os.utime(tmp_path / p, (1e9, 1e9))
+    (tmp_path / "config" / "requests").mkdir(parents=True)
+    monkeypatch.setattr(config, "MEDIA_PATHS", [str(tmp_path / "tv/Shows"), str(tmp_path / "tv/Anime")])
+    monkeypatch.setattr(config, "CONFIG_DIR", str(tmp_path / "config"))
+    seen = []
+
+    def fake(s, i, p):
+        seen.append(os.path.relpath(p, tmp_path / "tv"))
+        s.finish(i, dict(duration_s=1, status="in_sync", reason=None, message=None), [])
+    monkeypatch.setattr(app, "one", fake)
+    return tmp_path, Store(str(tmp_path / "config")), seen
+
+
+def ask(root, path):
+    (root / "config/requests/r.json").write_text(json.dumps({"path": str(path)}))
+
+
+def test_check_now(small):
+    root, st, seen = small
+    (root / "config/only.txt").write_text("two/")
+    app.scan(st)
+    assert seen == ["Shows/Two/e1.mkv"]
+    ask(root, root / "tv/Shows/One")
+    assert app.requests(st) and st.requested() and not os.listdir(root / "config/requests")
+    app.work(st, False)
+    assert seen[1:] == ["Shows/One/e1.mkv", "Shows/One/e2.mkv"] and not st.requested()
+    app.scan(st)                                                  # a limited scan keeps what was asked for
+    assert st.db.execute("SELECT count(*) FROM files").fetchone()[0] == 3 and len(seen) == 3
+    ask(root, root / "tv/Shows/One/e2.mkv")
+    app.requests(st), app.work(st, False)
+    assert seen[3:] == ["Shows/One/e2.mkv"]                       # again, though unchanged
+
+
+def test_requests_go_first(small):
+    root, st, seen = small
+    st.add(app.list_videos()[0])
+    ask(root, root / "tv/Shows/Two/e1.mkv")
+    app.requests(st), app.work(st, True)
+    assert seen[0] == "Shows/Two/e1.mkv" and len(seen) == 4
+
+
+def test_bad_requests_are_refused(small):
+    root, st, seen = small
+    os.symlink(root / "secret", root / "tv/Shows/link")
+    for bad in ("secret/x.mkv", "tv/Shows/../../secret", "tv/Shows/link/x.mkv", "tv/Shows/none", "tv"):
+        ask(root, root / bad)
+        app.requests(st)
+        assert not st.requested() and st.db.execute("SELECT message FROM scan").fetchone()[0], bad
+    ask(root, root / "tv/Shows/Two")
+    app.requests(st)
+    assert st.requested() and st.db.execute("SELECT message FROM scan").fetchone()[0] is None
+    app.work(st, False)
+    (root / "config/requests/r.json").write_text("[1")
+    assert app.requests(st) and not st.requested() and not os.listdir(root / "config/requests")
+
+
+def test_skipped_library(small, monkeypatch):
+    root, st, seen = small
+    app.scan(st)
+    assert len(seen) == 4
+    monkeypatch.setattr(config, "SKIP_LIBRARIES", {"anime"})
+    app.scan(st)
+    assert st.db.execute("SELECT count(*) FROM files").fetchone()[0] == 3
+    ask(root, root / "tv/Anime")
+    app.requests(st)
+    assert not st.requested()
+
+
+def track(kind, lang=None, **kw):
+    return dict(index=kw.pop("index", 0), codec_type=kind, disposition={}, tags={"language": lang} if lang else {}, **kw)
+
+
+@pytest.mark.parametrize("streams, subs, reason", [
+    ([track("audio", "eng"), track("subtitle", "spa")], [], "no_english_subtitles"),
+    ([track("audio", "eng")], ["A.fr.srt", "A.pt-BR.srt"], "no_english_subtitles"),
+    ([track("audio", "jpn"), track("subtitle", "eng")], [], "no_english_audio"),
+    ([track("audio", "eng")], [], "no_subtitles"),
+])
+def test_language_reasons(monkeypatch, streams, subs, reason):
+    monkeypatch.setattr(media, "probe", lambda p: dict(streams=streams, format={}))
+    assert check("/x/A.mkv", ["/x/" + s for s in subs])[0]["reason"] == reason
+
+
+def test_languages(tmp_path):
+    a = [track("audio", "jpn", index=1), track("audio", "eng", index=2), track("audio", index=3)]
+    assert media.pick_audio(a)["index"] == 2 and media.pick_audio(a[::2])["index"] == 3 and media.pick_audio(a[:1]) is None
+    for name, want in (("A.en.hi", ("en", 0)), ("A.hi", (None, 0)), ("A.eng.forced", ("en", 1)), ("A", (None, 0)),
+                       ("A.en-US", ("en", 0)), ("3_French", ("french", 0)), ("2_English", ("en", 0))):
+        assert _ext_tags("/x/A.mkv", f"/x/{name}.srt") == want, name
+    line = "1\n00:00:01,000 --> 00:00:02,000\n{}\n\n"
+    en = write(tmp_path / "en.srt", line.format("Do you know what this is? I'm not going there with the others.") * 20)
+    fr = write(tmp_path / "fr.srt", line.format("Tu sais ce que c'est? Je ne vais pas avec les autres, on est bien.") * 20)
+    assert media.looks_english(str(en)) and not media.looks_english(str(fr))
+
+
+def test_two_english_subtitles_are_flagged():
+    row = dict(status="in_sync", reason=None, message=None, max_offset_s=0.1, forced=0)
+    assert summary([row])["status"] == "in_sync"
+    assert summary([row, dict(row, forced=1)])["status"] == "in_sync"
+    two = summary([row, row])
+    assert two["reason"] == "multiple_subtitles" and two["english_subtitles"] == 2

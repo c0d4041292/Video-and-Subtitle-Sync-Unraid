@@ -72,4 +72,4 @@ def srt(cues):
     def f(s):
         ms = int(round(s * 1000))
         return f"{ms//3600000:02}:{ms//60000%60:02}:{ms//1000%60:02},{ms%1000:03}"
-    return "".join(f"{i}\n{f(a)} --> {f(b)}\nSpoken line {i}\n\n" for i, (a, b) in enumerate(cues, 1))
+    return "".join(f"{i}\n{f(a)} --> {f(b)}\nDo you know what this is, number {i}\n\n" for i, (a, b) in enumerate(cues, 1))

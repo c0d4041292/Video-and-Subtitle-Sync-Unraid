@@ -12,6 +12,7 @@ def _num(name, default, kind=float):
 
 MEDIA_PATHS = [p for p in os.environ.get("MEDIA_PATHS", "/movies:/tv/TVShows:/tv/Anime").split(":") if p]
 CONFIG_DIR = os.environ.get("CONFIG_DIR", "/config")
+SKIP_LIBRARIES = {x.strip().lower() for x in os.environ.get("SKIP_LIBRARIES", "").split(",") if x.strip()}
 WORKERS = max(1, _num("WORKERS", 1, int))              # movies checked at once
 THRESHOLD_S = _num("THRESHOLD_SECONDS", 0.6)           # larger than this needs attention
 MAX_OFFSET_S = _num("MAX_OFFSET_SECONDS", 120.0)       # how far to search

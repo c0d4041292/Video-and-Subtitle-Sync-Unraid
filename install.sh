@@ -5,7 +5,7 @@
 main() {
   set -euo pipefail
   local image="${SUBSYNC_IMAGE:-ghcr.io/c0d4041292/video-and-subtitle-sync-unraid:latest}" name=subsync
-  local data=/mnt/user/appdata/subsync port=8585 workers=1 threshold=0.6 hours=24
+  local data=/mnt/user/appdata/subsync port=8585 workers=1 threshold=0.6 hours=24 skip=""
   local movies="" tv=() trial="" all="" also=() saved arg
 
   # --data must be known first, because the settings of the last install are kept there.
@@ -26,7 +26,7 @@ main() {
     case "$1" in
       --all) all=1; shift; continue ;;
       --trial) trial=1; shift; continue ;;
-      --movies|--tv|--data|--port|--workers|--threshold|--hours|--also)
+      --movies|--tv|--data|--port|--workers|--threshold|--hours|--also|--skip)
         [ $# -ge 2 ] || die "$1 needs a value." ;;
       *) die "Unknown option: $1" ;;
     esac
@@ -38,6 +38,7 @@ main() {
       --workers) workers="$2" ;;
       --threshold) threshold="$2" ;;
       --hours) hours="$2" ;;
+      --skip) skip="$2" ;;
       --also) trial=1; also+=("$2") ;;
     esac
     shift 2
@@ -48,7 +49,7 @@ main() {
   [[ "$data" = /* ]] || die "--data must be a full path."
   command -v docker >/dev/null || die "Docker was not found. Run this in the Unraid terminal with Docker turned on."
 
-  local mounts=() paths=() folders=() keep=(--data "$data" --port "$port" --workers "$workers" --threshold "$threshold" --hours "$hours")
+  local mounts=() paths=() folders=() keep=(--data "$data" --port "$port" --workers "$workers" --threshold "$threshold" --hours "$hours" --skip "$skip")
   if [ -n "$movies" ]; then
     check_folder "$movies"
     mounts+=(-v "$movies:/movies:ro"); paths+=(/movies); folders+=("$movies"); keep+=(--movies "$movies")
@@ -69,7 +70,7 @@ main() {
   if [ -n "$all" ]; then rm -f "$data/only.txt"; fi
   if [ -n "$trial" ]; then
     # Done before the start, so that a full scan does not begin first.
-    docker run --rm --user 99:100 --network none -e MEDIA_PATHS="$(IFS=:; echo "${paths[*]}")" \
+    docker run --rm --user 99:100 --network none -e SKIP_LIBRARIES="$skip" -e MEDIA_PATHS="$(IFS=:; echo "${paths[*]}")" \
       "${mounts[@]}" -v "$data:/config" "$image" python -m subsync trial "${also[@]}" >/dev/null \
       || die "The trial list could not be made. Nothing was started."
   fi
@@ -80,6 +81,7 @@ main() {
     --memory 4g --cpu-shares 128 \
     -e MEDIA_PATHS="$(IFS=:; echo "${paths[*]}")" -e WORKERS="$workers" \
     -e THRESHOLD_SECONDS="$threshold" -e SCAN_INTERVAL_HOURS="$hours" \
+    -e SKIP_LIBRARIES="$skip" \
     -p "$port:8585" "${mounts[@]}" -v "$data:/config" \
     --label net.unraid.docker.webui="http://[IP]:[PORT:8585]" \
     "$image" >/dev/null || die "The container could not start. See the message above."

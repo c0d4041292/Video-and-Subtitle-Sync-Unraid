@@ -31,6 +31,7 @@ To check everything after a trial, add ` -s -- --all` to the end of that line. R
 | `--workers N` | 1 | videos checked at once; more means more disks busy |
 | `--threshold N` | 0.6 | an offset larger than this many seconds needs attention |
 | `--hours N` | 24 | how often to look for new or changed files |
+| `--skip NAME` | none | leave out a library by its folder name, for example `--skip Anime`; `--skip ""` brings it back |
 | `--trial` | | check about 20 random videos; an existing trial list is kept |
 | `--also NAME` | | add a video to the trial, by any part of its folder or file name |
 | `--all` | | end the trial and check everything |
