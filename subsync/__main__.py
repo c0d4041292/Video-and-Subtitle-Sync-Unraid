@@ -128,12 +128,12 @@ def picker(root, done):
 def reporter(store, fid):
     last = 0.0
 
-    def report(duration, fraction, kind):
+    def report(duration, fraction, kind, why=None):
         nonlocal last
         # Often enough to see it move, seldom enough not to keep the disk busy. The first and last always count.
         if time.time() - last >= 2 or fraction in (None, 1.0):
             last = time.time()
-            store.progress(fid, duration, fraction, kind)
+            store.progress(fid, duration, fraction, kind, why)
     return report
 
 
