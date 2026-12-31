@@ -727,6 +727,7 @@ function nowText(v) {
   if (v.progress >= 1) return "Comparing the subtitles with the speech. This can take a minute.";
   if (moved && secondsBetween(moved, data.now) > STUCK_S) return `No progress for ${span(secondsBetween(moved, data.now))}. The disk may be busy.`;
   if (v.progress == null) return "Opening the file.";
+  if (v.check_type === "quick") return "Reading parts of the file.";
   return v.duration_s ? `${length(v.progress * v.duration_s)} of ${length(v.duration_s)} read.` : "Reading the file.";
 }
 /* Rows are kept between updates so that the bars slide instead of jumping. */
