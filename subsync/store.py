@@ -25,7 +25,9 @@ PRAGMA user_version = 1;
 NEW_COLUMNS = {"kind": "TEXT NOT NULL DEFAULT 'movie'", "library": "TEXT", "series": "TEXT", "season": "INTEGER",
                "episode": "INTEGER", "episode_end": "INTEGER"}
 NAME = ["title", *NEW_COLUMNS]
-STATE_COLUMNS = {"requested_at": "TEXT", "english_subtitles": "INTEGER", "rules": "INTEGER"}
+STATE_COLUMNS = {"requested_at": "TEXT", "english_subtitles": "INTEGER", "rules": "INTEGER",
+                 "check_started_at": "TEXT", "progress": "REAL", "progress_at": "TEXT"}
+NO_PROGRESS = "check_started_at=NULL,progress=NULL,progress_at=NULL"
 RULES = 3                                 # version of the checking rules, kept with each result
 CHANGED = ("unclear", "jump")             # results that rules newer than the kept ones may improve
 SUBTITLE_COLUMNS = {"jump_at_s": "REAL"}
@@ -67,6 +69,7 @@ class Store:
                 for c, kind in columns.items():
                     if c not in have:
                         self.db.execute(f"ALTER TABLE {table} ADD COLUMN {c} {kind}")
+            self.db.execute(f"UPDATE files SET {NO_PROGRESS}")
             self.db.execute("UPDATE files SET status='pending' WHERE status='checking'")
 
     def scan(self, **kw):
@@ -119,8 +122,14 @@ class Store:
             r = self.db.execute("SELECT id, path FROM files WHERE status='pending' AND (requested_at IS NOT NULL OR ?) "
                                 "ORDER BY requested_at IS NULL, requested_at, path LIMIT 1", (scanning,)).fetchone()
             if r:
-                self.db.execute("UPDATE files SET status='checking' WHERE id=?", (r["id"],))
+                self.db.execute("UPDATE files SET status='checking',check_started_at=?,progress=NULL,progress_at=NULL "
+                                "WHERE id=?", (now(), r["id"]))
             return r
+
+    def progress(self, fid, duration, fraction):
+        with self.lock, self.db:
+            self.db.execute("UPDATE files SET duration_s=?,progress=?,progress_at=? WHERE id=? AND status='checking'",
+                            (duration, fraction, now(), fid))
 
     def requested(self):
         with self.lock:
@@ -134,7 +143,8 @@ class Store:
         cols = {"english_subtitles": None, **cols, "checked_at": now(), "rules": RULES, "id": fid}
         with self.lock, self.db:
             self.db.execute("UPDATE files SET duration_s=:duration_s,status=:status,reason=:reason,message=:message,"
-                            "checked_at=:checked_at,english_subtitles=:english_subtitles,requested_at=NULL,rules=:rules WHERE id=:id", cols)
+                            "checked_at=:checked_at,english_subtitles=:english_subtitles,requested_at=NULL,"
+                            f"rules=:rules,{NO_PROGRESS} WHERE id=:id", cols)
             self.db.execute("DELETE FROM subtitles WHERE file_id=?", (fid,))
             for r in rows:
                 self.db.execute(f"INSERT INTO subtitles (file_id,{','.join(r)}) VALUES (?{',?' * len(r)})",

@@ -120,12 +120,24 @@ def picker(root, done):
             yield random.choice(videos)
 
 
+def reporter(store, fid):
+    last = 0.0
+
+    def report(duration, fraction):
+        nonlocal last
+        # Often enough to see it move, seldom enough not to keep the disk busy. The first and last always count.
+        if time.time() - last >= 2 or fraction in (None, 1.0):
+            last = time.time()
+            store.progress(fid, duration, fraction)
+    return report
+
+
 def one(store, fid, path):
     t = time.time()
     try:
         folder = os.path.dirname(path)
         alone = sum(is_video(n) for n in os.listdir(folder)) == 1
-        cols, rows = check(path, externals(path, alone))
+        cols, rows = check(path, externals(path, alone), reporter(store, fid))
     except Exception as e:                        # one bad file must not end the scan
         if stop.is_set():
             return                                # shutting down; it stays unfinished and is retried
