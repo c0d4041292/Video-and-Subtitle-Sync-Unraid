@@ -206,6 +206,10 @@ def read_replacements(db):
         current = r["stamp"] is None or r["stamp"] in r["subs_signature"].split("|")
         offers[p] = offer, unfixable, current
     out["offers"] = {p: offer for p, (offer, _, current) in offers.items() if offer and current}
+    if media.settings()["fix_order"] == "sync_first":       # then a sync needs no search before it
+        for r in db.execute("SELECT sub_path FROM subtitles WHERE source = 'external' AND NOT forced AND status != 'in_sync' "
+                            "AND reason IS NOT 'no_match' AND lower(sub_path) LIKE '%.srt'"):
+            out["offers"].setdefault(r["sub_path"], "sync")
     out["replacements"] = [dict(r) for r in db.execute(
         f"SELECT r.id, r.path, r.sub_path, r.state, r.result, r.message, r.finished_at, {action} AS action, {auto} AS auto, "
         f"f.title, {series} AS series FROM replacements r LEFT JOIN files f ON f.path = r.path WHERE r.state != 'done' "

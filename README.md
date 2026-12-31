@@ -49,6 +49,10 @@ after a week.
 The button is there to run it again, or for searches from before this was automatic. It shifts, stretches or cuts the times to match the
 speech, and saves the file only if the result is in sync. Lines from a scene that the video does not have may be left out.
 
+Under Settings you can turn the order around with **Sync first**. Subtitles that need attention are then synced by
+themselves, one after another, as long as automatic searches are not set to 0. A sync uses no downloads and does not count
+toward the daily number. Only a subtitle that cannot be synced, or that does not fit the speech anywhere, is searched for.
+
 **Delete SRT** appears when a sync did not work. Bazarr also rejects its last download, so that it does not come straight
 back. It may download a different one, which is then checked.
 
