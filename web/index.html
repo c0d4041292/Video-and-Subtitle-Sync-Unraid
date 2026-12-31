@@ -98,7 +98,10 @@ header { margin-bottom: 24px; }
 #settings label span { grid-column: 2; }
 #settings input { margin: 4px 0 0; width: 16px; height: 16px; accent-color: var(--focus); }
 #settings h2 { font-size: 24px; font-weight: 650; margin: 0 0 24px; }
-#at-once { padding: 6px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; width: auto; height: auto; }
+#settings #auto-searches { width: 96px; margin: 0; }
+#auto-small { font-size: 12.5px; line-height: 1.45; }
+#at-once, #settings #auto-searches { padding: 6px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; height: auto; }
+#at-once { width: auto; }
 #settings > p { margin-top: 18px; }
 
 .now { margin-top: 26px; }
@@ -277,6 +280,13 @@ tr.episode > td:first-child { padding-left: 30px; }
       <p><select id="at-once" aria-label="Videos checked at the same time"><option>1</option><option>2</option><option>3</option><option>4</option></select></p>
       <p class="quiet">More than 1 helps only when the videos are on different disks. Several videos on the same hard drive can be slower and can make playback stutter. Each one also uses more processor.</p>
       <p class="quiet">A change applies within seconds. With a lower number, checks that are already running are finished first.</p>
+    </fieldset>
+    <fieldset id="auto-set">
+      <legend>Automatic subtitle searches a day</legend>
+      <p><input type="number" id="auto-searches" min="0" max="1000" step="1" inputmode="numeric" aria-label="Automatic subtitle searches a day" aria-describedby="auto-small"></p>
+      <p class="quiet">Bazarr looks for another subtitle for this many videos a day, out of those that need attention. If the result is still not in sync, the app syncs it. 0 turns this off, and the buttons keep working.</p>
+      <p class="quiet" id="auto-small">OpenSubtitles.com allows 20 downloads a day with a free account and 1,000 with VIP. Up to 3 subtitles are tried for each video, so one video can use 3 downloads. That makes about 6 videos a day with a free account, or about 300 with VIP. Bazarr's own downloads count toward the same limit.</p>
+      <p class="quiet" id="auto-off">Bazarr isn't connected yet. Run the install command again with --bazarr and Bazarr's port to use this.</p>
     </fieldset>
     <p id="settings-note" role="status"></p>
   </section>
@@ -618,7 +628,8 @@ function busyWord(f) {
 const FIXES = {
   search: { label: "Find another subtitle", yes: "Yes, replace it", busy: "Searching",
     text: "Bazarr will delete this subtitle file, stop using that download, and look for another one. Up to three are tried. "
-      + "A copy of this one is saved first, and it is put back if none is better." },
+      + "A copy of this one is saved first, and it is put back if none is better. If the result is still not in sync, "
+      + "the app then syncs its times with the speech, or leaves it as it is if that doesn't work." },
   sync: { label: "Sync SRT", yes: "Yes, sync it", busy: "Syncing",
     text: "This changes the times in the subtitle file so that they match the speech. The wording stays the same, but lines "
       + "from a scene that this video doesn't have may be left out. A copy is saved first, and the file is only changed if the result is in sync." },
@@ -712,7 +723,7 @@ function renderLog() {
   const active = (data.replacements || []).filter(r => r.state !== "done"), auto = data.can_replace ? data.auto_search : null;
   $("under-way").hidden = !active.length && !auto?.waiting;
   patch($("under-way-list"), active.map(r => el("li", {}, el("strong", {}, fixTitle(r)), " ", r.message || SEARCH_STATE[r.state] || "",
-    r.auto ? el("span", { className: "quiet" }, " Automatic search.") : null)));
+    r.auto ? el("span", { className: "quiet" }, r.action === "sync" ? " Automatic sync." : " Automatic search.") : null)));
   $("search-auto").hidden = !auto?.waiting;
   $("search-auto").textContent = auto?.waiting ? `${plural(auto.waiting, "more flagged subtitle")} will be searched for automatically.`
     + (auto.next_at ? ` Next one: ${localTime(auto.next_at)}.` : "") : "";
@@ -928,6 +939,9 @@ function renderView() {
   for (const box of document.getElementsByName("theme")) box.checked = box.value === data.settings.theme;
   $("compact").checked = data.settings.compact;
   $("at-once").value = String(data.settings.videos_at_once);
+  if (document.activeElement !== $("auto-searches")) $("auto-searches").value = String(data.settings.auto_searches);
+  $("auto-searches").disabled = !data.can_replace;
+  $("auto-off").hidden = data.can_replace;
 }
 
 function fileDetail(f) {
@@ -1189,13 +1203,15 @@ document.addEventListener("keydown", e => {
 $("settings").addEventListener("change", async e => {
   const note = $("settings-note"), box = e.target;
   const [name, value] = { "default-check": ["default_check", box.value], theme: ["theme", box.value] }[box.name]
-    || { compact: ["compact", box.checked], "at-once": ["videos_at_once", Number(box.value)] }[box.id];
+    || { compact: ["compact", box.checked], "at-once": ["videos_at_once", Number(box.value)], "auto-searches": ["auto_searches", Number(box.value)] }[box.id];
+  if (box.value === "" || !box.checkValidity()) { note.textContent = "Choose a whole number from 0 to 1,000."; return; }
   note.textContent = "Saving.";
   try {
     const got = await getJson("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, value }) });
     data.settings = got.settings;
     note.textContent = { default_check: `Saved. The normal scan now uses the ${checkName(value).toLowerCase()}.`, theme: "Saved.",
-      compact: `Saved. Compact lists are ${value ? "on" : "off"}.`, videos_at_once: `Saved. ${value === 1 ? "One video is" : `Up to ${value} videos are`} checked at a time.` }[name];
+      compact: `Saved. Compact lists are ${value ? "on" : "off"}.`, videos_at_once: `Saved. ${value === 1 ? "One video is" : `Up to ${value} videos are`} checked at a time.`,
+      auto_searches: value ? `Saved. Up to ${value.toLocaleString("en-US")} ${value === 1 ? "video is" : "videos are"} searched for automatically each day.` : "Saved. Automatic searches are off." }[name];
   } catch (err) { note.textContent = err.message; }
   render();
 });
