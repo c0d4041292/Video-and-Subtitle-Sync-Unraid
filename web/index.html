@@ -705,6 +705,7 @@ function renderQueue() {
   $("queue").textContent = [
     data.requested || data.waiting.length ? "Checks you asked for are still waiting or running." : "",
     waiting ? `${plural(waiting, "subtitle task")} waiting.` : "",
+    data.arrivals?.waiting ? `${plural(data.arrivals.waiting, "new video")} from Radarr or Sonarr will be checked after 10 minutes without changes.` : "",
     auto?.waiting ? `${plural(auto.waiting, "more flagged subtitle")} will be searched for automatically.` + (auto.next_at ? ` Next one: ${localTime(auto.next_at)}.` : "") : "",
   ].filter(Boolean).join(" ");
   $("queue").hidden = !$("queue").textContent;
