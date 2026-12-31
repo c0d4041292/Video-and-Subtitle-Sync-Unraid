@@ -690,7 +690,7 @@ function length(s) {
 }
 function nowText(v) {
   const moved = v.progress_at || (v.progress == null ? v.started_at : null);
-  if (v.progress >= 0.99) return "Comparing the subtitles with the speech. This can take a minute.";
+  if (v.progress >= 1) return "Comparing the subtitles with the speech. This can take a minute.";
   if (moved && secondsBetween(moved, data.now) > STUCK_S) return `No progress for ${span(secondsBetween(moved, data.now))}. The disk may be busy.`;
   if (v.progress == null) return "Opening the file.";
   return v.duration_s ? `${length(v.progress * v.duration_s)} of ${length(v.duration_s)} read.` : "Reading the file.";
