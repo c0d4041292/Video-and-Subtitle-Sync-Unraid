@@ -72,25 +72,26 @@ def test_nothing_outside_the_libraries(site):
               str(site.root / "media" / "Anime"), str(site.root / "media" / "Anime" / "Show")):
         assert browse(site, p)[0] == 403, p
         assert browse(site, p, "&results=1")[0] == 403, p
-        assert site("/api/check", {"path": p})[0] == 403, p
+        assert site("/api/check", {"path": p, "type": "full"})[0] == 403, p
     assert not (site.root / "config" / "requests").exists()
 
 
 def test_check_request(site):
     path = site.movies + "/One (2001)"
-    assert site("/api/check", {"path": path}) == (200, {"waiting": [path]})
-    assert site("/api/check", {"path": path})[0] == 200                              # asking twice queues once
+    assert site("/api/check", {"path": path, "type": "full"}) == (200, {"waiting": [path]})
+    assert site("/api/check", {"path": path, "type": "full"})[0] == 200                              # asking twice queues once
     files = os.listdir(site.root / "config" / "requests")
     assert len(files) == 1 and files[0].endswith(".json")
-    assert json.loads((site.root / "config" / "requests" / files[0]).read_text()) == {"path": path}
-    assert site("/api/check", {"path": path + "/One (2001).mkv"})[0] == 200
-    assert site("/api/check", {"path": path + "/One (2001).en.srt"})[0] == 404
-    assert site("/api/check", {"path": path + "/gone.mkv"})[0] == 404
+    assert json.loads((site.root / "config" / "requests" / files[0]).read_text()) == {"path": path, "type": "full"}
+    assert site("/api/check", {"path": path + "/One (2001).mkv", "type": "full"})[0] == 200
+    assert site("/api/check", {"path": path + "/One (2001).en.srt", "type": "full"})[0] == 404
+    assert site("/api/check", {"path": path + "/gone.mkv", "type": "full"})[0] == 404
 
 
 def test_check_refuses_other_websites_and_nonsense(site):
-    assert site("/api/check", {"path": site.movies}, kind="text/plain")[0] == 415
-    for body in ({}, [], "x", {"path": 5}, {"path": ""}, {"path": None}):
+    assert site("/api/check", {"path": site.movies, "type": "full"}, kind="text/plain")[0] == 415
+    for body in ({}, [], "x", {"path": site.movies}, {"path": site.movies, "type": "odd"}, {"path": site.movies, "type": []},
+                 *({"path": p, "type": "full"} for p in (5, "", None))):
         assert site("/api/check", body)[0] == 400
     assert not (site.root / "config" / "requests").exists()
 
@@ -171,3 +172,25 @@ def test_progress(site):
     db.close()
     server._cached.clear()
     assert [v["progress"] for v in site("/api/progress")[1]["checking"]] == [None, None]
+
+
+def test_settings(site):
+    chosen = site.root / "config" / "settings.json"
+    assert site("/api/status")[1]["settings"] == {"default_check": "full"}
+    assert site("/api/settings", {"default_check": "quick"}) == (200, {"settings": {"default_check": "quick"}})
+    assert json.loads(chosen.read_text()) == {"default_check": "quick"} and not list(chosen.parent.glob("*.tmp"))
+    assert site("/api/settings", {"default_check": "full"}, kind="text/plain")[0] == 415
+    for bad in ("other", None, ["quick"], {}):
+        assert site("/api/settings", {"default_check": bad})[0] == 400
+    assert site("/api/status")[1]["settings"] == {"default_check": "quick"}
+    for broken in ("", "[]", '{"default_check": "x"}', '{"default_check": []}'):
+        chosen.write_text(broken)
+        assert site("/api/status")[1]["settings"] == {"default_check": "full"}
+
+
+def test_both_kinds_of_check_can_be_asked_for(site):
+    path = site.movies + "/One (2001)"
+    for kind in ("quick", "full", "quick"):
+        assert site("/api/check", {"path": path, "type": kind})[0] == 200
+    left = [json.loads(f.read_text())["type"] for f in sorted((site.root / "config" / "requests").iterdir())]
+    assert left == ["quick", "full"]                                                 # in order, each once

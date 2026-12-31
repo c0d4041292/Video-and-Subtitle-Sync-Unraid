@@ -29,7 +29,8 @@ STATUSES = ("pending", "checking", "in_sync", "needs_attention", "could_not_chec
 # Added to version 1 later on, with what to assume when an older results file lacks them.
 ADDED_COLUMNS = {"kind": "'movie'", "series": "NULL", "season": "NULL", "episode": "NULL",
                  "episode_end": "NULL", "library": "'Movies'", "requested_at": "NULL",
-                 "check_started_at": "NULL", "progress": "NULL", "progress_at": "NULL"}
+                 "check_started_at": "NULL", "progress": "NULL", "progress_at": "NULL",
+                 "check_type": "NULL"}
 
 
 class ResultsError(Exception):
@@ -69,7 +70,7 @@ def files_with(db, col, statuses):
     files = {r["id"]: {**dict(r), "subtitles": []} for r in db.execute(
         "SELECT id, path, title, duration_s, status, reason, message, checked_at, "
         f"{col['kind']} AS kind, {col['series']} AS series, {col['season']} AS season, "
-        f"{col['episode']} AS episode, {col['episode_end']} AS episode_end, "
+        f"{col['episode']} AS episode, {col['episode_end']} AS episode_end, {col['check_type']} AS check_type, "
         f"COALESCE({col['library']}, 'Other') AS library FROM files "
         f"WHERE status IN ({marks})", statuses)}
     for r in db.execute(
@@ -109,7 +110,7 @@ def being_checked(db, col):
     return {
         "checking": [dict(r) for r in db.execute(
             f"SELECT id, title, duration_s, {col['check_started_at']} AS started_at, "
-            f"{col['progress']} AS progress, {col['progress_at']} AS progress_at "
+            f"{col['progress']} AS progress, {col['progress_at']} AS progress_at, {col['check_type']} AS check_type "
             "FROM files WHERE status = 'checking' ORDER BY id")],
         "last_checked": db.execute("SELECT MAX(checked_at) FROM files").fetchone()[0],
     }
@@ -224,6 +225,7 @@ def results_payload(read, use_sample):
                             "message": f"The results file could not be opened ({e})."}
     if read is read_results:
         payload["waiting"] = [] if use_sample else media.waiting()
+        payload["settings"] = media.settings()
         payload["can_replace"] = not use_sample and media.can_replace()
         payload["replace_waiting"] = [] if use_sample else [d["path"] for d in media.left("replace-requests")]
     return payload
@@ -256,8 +258,13 @@ def browse_payload(path, results_only):
 
 
 def ask_for_check(body):
-    media.request_check(body["path"])
+    media.request_check(body["path"], body["type"])
     return {"waiting": media.waiting()}
+
+
+def ask_for_settings(body):
+    media.change_settings(body["default_check"])
+    return {"settings": media.settings()}
 
 
 def ask_for_replacement(body):
@@ -273,7 +280,8 @@ def ask_for_replacement(body):
     return {"replace_waiting": [d["path"] for d in media.left("replace-requests")]}
 
 
-ACTIONS = {"/api/check": (ask_for_check, ("path",)), "/api/replace": (ask_for_replacement, ("path", "sub_path"))}
+ACTIONS = {"/api/check": (ask_for_check, ("path", "type")), "/api/replace": (ask_for_replacement, ("path", "sub_path")),
+           "/api/settings": (ask_for_settings, ("default_check",))}
 
 
 class Handler(BaseHTTPRequestHandler):

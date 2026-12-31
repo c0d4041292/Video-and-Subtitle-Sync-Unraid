@@ -16,7 +16,7 @@ CREATE TABLE files (
   duration_s REAL, status TEXT NOT NULL, reason TEXT, message TEXT, checked_at TEXT,
   kind TEXT NOT NULL DEFAULT 'movie', series TEXT, season INTEGER, episode INTEGER,
   episode_end INTEGER, library TEXT, requested_at TEXT,
-  check_started_at TEXT, progress REAL, progress_at TEXT);
+  check_started_at TEXT, progress REAL, progress_at TEXT, check_type TEXT);
 CREATE TABLE subtitles (
   id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
   source TEXT NOT NULL, stream_index INTEGER, sub_path TEXT, codec TEXT, language TEXT,
@@ -98,7 +98,7 @@ def build():
                                     add(title, "checking")))
     for n in range(90):
         add(f"Sample Movie {n + 149:03}", "pending")
-    db.execute("UPDATE files SET library = 'Movies'")
+    db.execute("UPDATE files SET library = 'Movies', check_type = CASE WHEN id % 3 THEN 'quick' ELSE 'full' END")
 
     def episode(library, series, season, number, status, reason=None, message=None,
                 numbers=(None,) * 5):
