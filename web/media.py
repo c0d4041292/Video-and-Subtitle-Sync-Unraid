@@ -173,6 +173,7 @@ SETTINGS = {
     "compact": (False, lambda v: isinstance(v, bool)),
     "theme": ("system", lambda v: v in ("system", "light", "dark")),
     "videos_at_once": (min(whole(os.environ.get("WORKERS"), 1), MAX_AT_ONCE), lambda v: type(v) is int and 1 <= v <= MAX_AT_ONCE),
+    "fix_order": ("search_first", lambda v: v in ("search_first", "sync_first")),
     "auto_searches": (min(whole(os.environ.get("AUTO_SEARCHES"), 0, 0), MAX_AUTO), lambda v: type(v) is int and 0 <= v <= MAX_AUTO),
 }
 _settings_lock = threading.Lock()

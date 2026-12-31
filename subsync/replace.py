@@ -1,7 +1,8 @@
 """Work on one subtitle at a time: have Bazarr find another one, retime it, or delete it.
 
 Searching happens by itself, a few times a day, and after a button press. When a search ends without a subtitle that is
-in sync, retiming the one that is there comes next. Deleting only happens after a button press. Media is mounted
+in sync, retiming the one that is there comes next. The settings page can turn that around: then a subtitle is retimed
+first, and searched for only if that did not work. Deleting only happens after a button press. Media is mounted
 read-only here, so Bazarr makes every change. The old subtitle is copied to the data folder first, and unless the result
 is better, that copy is uploaded to Bazarr, which puts it back."""
 import hashlib
@@ -46,6 +47,7 @@ class Replacer:
         self.store, self.stop, self.root_of, self.recheck = store, stop, root_of, recheck
         self.look = look
         self.auto_after, self.look_at, self.known, self.troubles = 0.0, float("-inf"), {}, 0
+        self.sync_after = 0.0
 
     def run(self):
         while r := self.store.replacement("working"):       # cut short by a restart
@@ -93,13 +95,17 @@ class Replacer:
             os.unlink(f)
 
     def automatic(self):
-        """Start the next automatic search, if it is time for one. Returns the seconds until then, if known."""
+        """Start the next automatic search, if it is time for one, or a sync if those come first. Syncs need no download, so
+        they are not limited. Returns the seconds until there may be more to do, if known."""
         a_day = auto_searches()
         if not a_day or not bazarr.connect():
             return self.store.auto_state(0, None)
-        todo = [(troubled(before), r) for r, before in self.store.flagged() if self.is_new(r, before)]
         # One bad video must not hold up the rest.
-        todo = [r for n, r in sorted(todo, key=lambda x: x[0]) if n < AUTO_RETRIES]
+        flagged = sorted(((troubled(before), n, r, before) for n, (r, before) in enumerate(self.store.flagged())), key=lambda x: x[:2])
+        flagged = [(r, before) for bad, _, r, before in flagged if bad < AUTO_RETRIES]
+        syncs = [r for r, before in flagged if self.can_sync(r, before)] if sync_first() else []
+        first = {r["sub_path"] for r in syncs}
+        todo = [r for r, before in flagged if r["sub_path"] not in first and self.is_new(r, before)]
         gap = min(AUTO_GAP_S, 86400 / a_day * 0.9)          # the limit below does the rest
         recent = self.store.recent_auto(now(timedelta(days=-1)))
         wait = self.auto_after - time.time()
@@ -111,8 +117,21 @@ class Replacer:
             r = todo.pop(0)
             self.store.add_replacement(r["path"], r["sub_path"], auto=True)
             wait = gap
+        elif syncs and self.sync_after <= time.time():      # between the searches, one after another
+            self.store.add_replacement(syncs[0]["path"], syncs[0]["sub_path"], "sync", auto=True)
+            self.store.auto_state(len(todo), now(timedelta(seconds=wait)) if todo else None)
+            return 1
         self.store.auto_state(len(todo), now(timedelta(seconds=wait)) if todo and wait > 0 else None)
-        return max(wait, 1) if todo else None
+        return 1 if syncs and self.sync_after <= time.time() else max(wait, 1) if todo else None
+
+    def can_sync(self, r, before):
+        """Whether to sync this subtitle before searching for another one. One that fits nowhere cannot be synced."""
+        if r["reason"] == "no_match" or any(b["state"] != "done" for b in before):
+            return False
+        old = now(timedelta(days=-AGAIN_DAYS))
+        before = [b for b in before if (b["finished_at"] or "") > old if b["result"] == "failed"] + [
+            b for b in before if b["action"] == "sync" and b["result"] != "failed"]
+        return not before or not any(self.timing_of(r) in json.loads(b["seen"] or "[]") for b in before)
 
     def is_new(self, r, before):
         """Whether this subtitle has not been searched for before. A file is read again only after it changed."""
@@ -127,10 +146,13 @@ class Replacer:
             return False
         if not before:
             return True
+        return not any(self.timing_of(r) in json.loads(b["seen"] or "[]") for b in before)
+
+    def timing_of(self, r):
         key = r["sub_path"]
         if self.known.get(key, ("",))[0] != r["subs_signature"]:
             self.known[key] = r["subs_signature"], timing(key)
-        return not any(self.known[key][1] in json.loads(b["seen"] or "[]") for b in before)
+        return self.known[key][1]
 
     def one(self, r):
         self.store.update_replacement(r["id"], state="working", message=None)
@@ -154,18 +176,21 @@ class Replacer:
                 return self.put_back(r, why)
             result, message, again = "failed", f"{why} Nothing was changed.", bazarr_trouble
         if again or attempt.throttled:            # nobody could look properly, so it may be searched for again later
-            self.trouble()
+            self.trouble(attempt.throttled)
             attempt.seen = []
         elif r["action"] == "search" and result != "failed":     # a sync can work while the subtitle sites do not
-            self.troubles, self.auto_after = 0, 0.0
+            self.troubles, self.auto_after, self.sync_after = 0, 0.0, 0.0
         self.finish(r, result, message, attempt.now_path, attempt.seen, attempt.result_holds,
-                    attempt.sync_next())
+                    attempt.next_step(r, result))
 
-    def trouble(self):
-        """Hold off automatic searches, twice as long each time until a search works again."""
+    def trouble(self, sites=False):
+        """Hold off automatic searches, twice as long each time until a search works again. sites: it is only the subtitle
+        sites, which a sync does not need."""
         pause = min(AUTO_PAUSE_S * 2 ** min(self.troubles, 20), MAX_PAUSE_S)
         self.troubles += 1
         self.auto_after = time.time() + pause
+        if not sites:
+            self.sync_after = self.auto_after
         log.info("Automatic searches pause for %d minutes", pause / 60)
 
     def put_back(self, r, why):
@@ -186,13 +211,13 @@ class Replacer:
         what = "The old subtitle was put back." if d["first"] else "The best subtitle found until then was kept."
         self.finish(r, "failed", f"{why} {what}", kept, [])
 
-    def finish(self, r, result, message, now_path=None, seen=(), holds=lambda: False, sync_next=False):
+    def finish(self, r, result, message, now_path=None, seen=(), holds=lambda: False, then=None):
         log.info("%s: %s", os.path.basename(r["path"]), message)
         now_path = now_path or r["sub_path"]
         self.store.update_replacement(r["id"], state="done", result=result, message=message, undo=None,
-                                      then_sync=now_path if sync_next else None, now_path=now_path,
+                                      then=then and (then, now_path), now_path=now_path,
                                       stamp=stamp(now_path) or "", seen=json.dumps(sorted(set(seen))))
-        if not holds() and not sync_next:         # a sync ends with a check of its own
+        if not holds() and not then:              # what follows ends with a check of its own
             self.recheck(r["path"])
 
 
@@ -200,6 +225,10 @@ def auto_searches():
     """Automatic searches in 24 hours. The settings page wins over the installer."""
     n = config.setting("auto_searches")
     return min(n if type(n) is int and n >= 0 else config.AUTO_SEARCHES, MAX_AUTO)
+
+
+def sync_first():
+    return config.setting("fix_order") == "sync_first"
 
 
 def troubled(before):
@@ -254,8 +283,15 @@ class Attempt:
         return bool(self.before[1:3] == after[1:3] and others[0] == others[1] and self.timing
                     and timing(self.old) == self.timing and self.store.still_holds(self.path, self.before, after))
 
-    def sync_next(self):
-        return self.out_of_sync and timing(self.now_path) not in self.store.unsyncable(self.path)
+    def next_step(self, r, result):
+        """The other way to fix the subtitle that is now in place, or None. Automatic syncs leave the search to
+        automatic(), which keeps to the daily limit."""
+        if self.out_of_sync and timing(self.now_path) not in self.store.tried(self.path, "sync"):
+            return "sync"
+        if result == "no_fix" and not r["auto"] and sync_first() and (
+                timing(self.now_path) not in self.store.tried(self.path, "search")):
+            return "search"
+        return None
 
     def look(self):
         try:

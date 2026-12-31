@@ -334,20 +334,21 @@ class Store:
         with self.lock:
             return self.db.execute("SELECT * FROM replacements WHERE state=? ORDER BY id LIMIT 1", (state,)).fetchone()
 
-    def update_replacement(self, rid, then_sync=None, **kw):
-        """then_sync: a subtitle of the same video to sync next. Added in the same step, so that a restart cannot lose it."""
+    def update_replacement(self, rid, then=None, **kw):
+        """then: (action, subtitle of the same video) to do next. Added in the same step, so that a restart cannot lose it."""
         if kw.get("state") == "done":
             kw["finished_at"] = now()
         with self.lock, self.db:
-            if then_sync:
+            if then:
                 self.db.execute("INSERT INTO replacements (path,sub_path,state,requested_at,action,auto) "
-                                "SELECT path,?,'waiting',?,'sync',1 FROM replacements WHERE id=?", (then_sync, now(), rid))
+                                "SELECT path,?,'waiting',?,?,1 FROM replacements WHERE id=?", (then[1], now(), then[0], rid))
             self.db.execute(f"UPDATE replacements SET {','.join(k + '=:' + k for k in kw)} WHERE id=:id", {**kw, "id": rid})
 
-    def unsyncable(self, path):
-        """The timing of subtitles that could not be synced with this video before."""
+    def tried(self, path, action):
+        """The timing of subtitles that were searched for ('search'), or could not be synced ('sync'), with this video."""
         with self.lock:
-            return {t for r in self.db.execute("SELECT seen FROM replacements WHERE path=? AND result='no_fix'", (path,))
+            return {t for r in self.db.execute("SELECT seen FROM replacements WHERE path=? AND action=? AND "
+                                               "(action='search' OR result='no_fix')", (path, action))
                     for t in json.loads(r["seen"] or "[]")}
 
     def undo(self, rid):
@@ -362,7 +363,7 @@ class Store:
                                      "FROM replacements"):
                 done.setdefault(r["path"], []).append(r)
             return [(r, done.get(r["path"], [])) for r in self.db.execute(
-                "SELECT f.path, f.subs_signature, s.sub_path FROM subtitles s JOIN files f ON f.id=s.file_id "
+                "SELECT f.path, f.subs_signature, s.sub_path, s.reason FROM subtitles s JOIN files f ON f.id=s.file_id "
                 "WHERE f.status='needs_attention' AND s.status='needs_attention' AND s.source='external' AND NOT s.forced "
                 "AND lower(s.sub_path) LIKE '%.srt' ORDER BY f.checked_at, s.id")]
 

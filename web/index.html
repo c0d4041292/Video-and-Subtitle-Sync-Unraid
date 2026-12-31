@@ -293,10 +293,17 @@ tr.episode > td:first-child { padding-left: 30px; }
       <p class="quiet">More than 1 helps only when the videos are on different disks. Several videos on the same hard drive can be slower and can make playback stutter. Each one also uses more processor.</p>
       <p class="quiet">A change applies within seconds. With a lower number, checks that are already running are finished first.</p>
     </fieldset>
+    <fieldset id="order-set">
+      <legend>How subtitles that are out of sync get fixed</legend>
+      <label><input type="radio" name="fix-order" value="search_first"> <strong>Find another subtitle first</strong>
+        <span class="quiet">Bazarr looks for another one. If the result is still not in sync, the app syncs it.</span></label>
+      <label><input type="radio" name="fix-order" value="sync_first"> <strong>Sync first</strong>
+        <span class="quiet">The app syncs the subtitle you have. If that doesn't work, Bazarr looks for another one. A sync uses no downloads, so it doesn't count toward the number below. Subtitles that don't match the speech anywhere go straight to Bazarr.</span></label>
+    </fieldset>
     <fieldset id="auto-set">
       <legend>Automatic subtitle searches a day</legend>
       <p><input type="number" id="auto-searches" min="0" max="1000" step="1" inputmode="numeric" aria-label="Automatic subtitle searches a day" aria-describedby="auto-small"></p>
-      <p class="quiet">Bazarr looks for another subtitle for this many videos a day, out of those that need attention. If the result is still not in sync, the app syncs it. 0 turns this off, and the buttons keep working.</p>
+      <p class="quiet">Bazarr looks for another subtitle for this many videos a day, out of those that need attention. 0 turns off automatic searches and syncs, and the buttons keep working.</p>
       <p class="quiet" id="auto-small">OpenSubtitles.com allows 20 downloads a day with a free account and 1,000 with VIP. Up to 3 subtitles are tried for each video, so one video can use 3 downloads. That makes about 6 videos a day with a free account, or about 300 with VIP. Bazarr's own downloads count toward the same limit.</p>
       <p class="quiet" id="auto-off">Bazarr isn't connected yet. Run the install command again with --bazarr and Bazarr's port to use this.</p>
     </fieldset>
@@ -669,7 +676,9 @@ const FIXES = {
 function replaceControl(s, file) {
   if (!data.can_replace || s.source !== "external" || s.forced || s.status === "in_sync" || !/\.srt$/i.test(s.sub_path || "")) return null;
   const active = running(file.path), waiting = data.replace_waiting.includes(file.path) || fixAsked.has(file.path), offer = data.offers?.[s.sub_path];
+  const syncFirst = data.settings.fix_order === "sync_first";
   const kinds = ["search", ...(FIXES[offer] && offer !== "search" ? [offer] : [])];
+  if (syncFirst && offer === "sync") kinds.reverse();
   const id = kind => `fix:${kind}:${s.sub_path}`;
   const show = to => { replacing = to; renderView(); };
   if (active || waiting) {
@@ -693,7 +702,8 @@ function replaceControl(s, file) {
       schedule(BUSY_MS);
     } catch (err) { yes.disabled = false; showAlert(err.message); }
   });
-  return el("div", { className: "replace" }, el("p", {}, FIXES[chosen].text),
+  return el("div", { className: "replace" }, el("p", {}, FIXES[chosen].text
+    + (chosen === "sync" && syncFirst ? " If it can't be synced, Bazarr then looks for another subtitle." : "")),
     yes, " ", el("button", { className: "act", "data-id": id(chosen), onclick: () => show("") }, "Cancel"));
 }
 
@@ -963,6 +973,10 @@ function renderView() {
   if (browsing) return renderFolder();
   if (history) return renderLog();
   for (const box of document.getElementsByName("default-check")) box.checked = box.value === data.settings.default_check;
+  for (const box of document.getElementsByName("fix-order")) {
+    box.checked = box.value === data.settings.fix_order;
+    box.disabled = !data.can_replace;
+  }
   for (const box of document.getElementsByName("theme")) box.checked = box.value === data.settings.theme;
   $("compact").checked = data.settings.compact;
   $("at-once").value = String(data.settings.videos_at_once);
@@ -1269,7 +1283,7 @@ document.addEventListener("keydown", e => {
 });
 $("settings").addEventListener("change", async e => {
   const note = $("settings-note"), box = e.target;
-  const [name, value] = { "default-check": ["default_check", box.value], theme: ["theme", box.value] }[box.name]
+  const [name, value] = { "default-check": ["default_check", box.value], theme: ["theme", box.value], "fix-order": ["fix_order", box.value] }[box.name]
     || { compact: ["compact", box.checked], "at-once": ["videos_at_once", Number(box.value)], "auto-searches": ["auto_searches", Number(box.value)] }[box.id];
   if (box.value === "" || !box.checkValidity()) { note.textContent = "Choose a whole number from 0 to 1,000."; return; }
   note.textContent = "Saving.";
@@ -1277,8 +1291,9 @@ $("settings").addEventListener("change", async e => {
     const got = await getJson("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, value }) });
     data.settings = got.settings;
     note.textContent = { default_check: `Saved. The normal scan now uses the ${checkName(value).toLowerCase()}.`, theme: "Saved.",
+      fix_order: `Saved. ${value === "sync_first" ? "Syncing" : "Finding another subtitle"} now comes first.`,
       compact: `Saved. Compact lists are ${value ? "on" : "off"}.`, videos_at_once: `Saved. ${value === 1 ? "One video is" : `Up to ${value} videos are`} checked at a time.`,
-      auto_searches: value ? `Saved. Up to ${value.toLocaleString("en-US")} ${value === 1 ? "video is" : "videos are"} searched for automatically each day.` : "Saved. Automatic searches are off." }[name];
+      auto_searches: value ? `Saved. Up to ${value.toLocaleString("en-US")} ${value === 1 ? "video is" : "videos are"} searched for automatically each day.` : "Saved. Automatic searches and syncs are off." }[name];
   } catch (err) { note.textContent = err.message; }
   render();
 });
