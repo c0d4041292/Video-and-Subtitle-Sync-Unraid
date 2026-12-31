@@ -697,14 +697,16 @@ function logRow(h) {
   const color = isCheck ? h.result : { replaced: "in_sync", synced: "in_sync", failed: "could_not_check", no_fix: "needs_attention" }[h.result] || "remaining";
   const row = el("tr", { className: "file", "data-key": id },
     el("td", { title }, el("button", { className: "name", "aria-expanded": String(isOpen), "data-id": id }, el("span", {}, title))),
-    el("td", {}, isCheck ? checkName(h.check_type) : DID[h.action] || h.action, h.auto ? el("div", { className: "quiet why" }, "Automatic") : null),
+    el("td", {}, isCheck ? checkName(h.check_type) : DID[h.action] || h.action, h.auto ? el("div", { className: "quiet why" }, "Automatic") : null,
+      isCheck && fullBecause(h) && !isOpen ? el("div", { className: "quiet why" }, fullBecause(h).replace(/^./, c => c.toUpperCase())) : null),
     el("td", { title: h.message || "" }, el("span", { className: "state" }, el("span", { className: "key " + color, "aria-hidden": "true" }), result),
       h.message && !isOpen ? el("div", { className: "quiet why" }, h.message) : null),
     el("td", { title: localTime(h.at) }, ago(h.at).replace(/ minutes?/, " min")));
   return isOpen ? [row, el("tr", { className: "detail", "data-key": "detail:" + id }, el("td", { colSpan: 4 }, ...[h.message ? el("p", {}, h.message) : null,
     el("div", { className: "path" }, h.sub_path || h.path),
     h.copy ? el("p", {}, "The old subtitle was saved in the data folder: ", el("span", { className: "path" }, h.copy)) : null,
-    el("p", { className: "quiet" }, `${isCheck ? checkName(h.check_type) : DID[h.action] || h.action}${h.auto ? ", automatic" : ""}, finished ${localTime(h.at)}.`)].filter(Boolean)))] : [row];
+    el("p", { className: "quiet" }, isCheck && fullBecause(h) ? `${checkText(h)}. Finished ${localTime(h.at)}.`
+      : `${isCheck ? checkName(h.check_type) : DID[h.action] || h.action}${h.auto ? ", automatic" : ""}, finished ${localTime(h.at)}.`)].filter(Boolean)))] : [row];
 }
 function renderLog() {
   const active = (data.replacements || []).filter(r => r.state !== "done"), auto = data.can_replace ? data.auto_search : null;
@@ -748,6 +750,14 @@ const isWaiting = path => checkAsked.covers(path) || folder.waiting.some(p => pa
 
 const CHECKS = { quick: "Quick check", full: "Full check" };
 const checkName = type => CHECKS[type] || CHECKS.full;  // results from before there were two kinds are full checks
+const FULL_BECAUSE = {
+  embedded: "because this video has subtitles inside the file", unsure: "because the quick check wasn't sure",
+  no_parts: "because this file can't be read in parts", kept: "using the audio kept from an earlier check",
+  running: "because one was already running for this video",
+};
+/* Why a quick check became a full one, or "" if it did not or the reason is not known. */
+const fullBecause = c => c.check_type !== "quick" && Object.hasOwn(FULL_BECAUSE, c.full_reason) ? FULL_BECAUSE[c.full_reason] : "";
+const checkText = c => checkName(c.check_type) + (fullBecause(c) && ", " + fullBecause(c));
 
 function checkButtons(path, state) {
   if (state) return el("button", { className: "act", disabled: true }, state);
@@ -923,7 +933,7 @@ function renderView() {
 function fileDetail(f) {
   return [el("div", { className: "path" }, f.path),
     f.subtitles.length ? el("ul", {}, ...f.subtitles.map(s => subtitleItem(s, f))) : null, fixNote(f),
-    f.checked_at ? el("p", { className: "quiet" }, `${checkName(f.check_type)}, ${ago(f.checked_at)}.`) : null].filter(Boolean);
+    f.checked_at ? el("p", { className: "quiet" }, fullBecause(f) ? `${checkText(f)}. Checked ${ago(f.checked_at)}.` : `${checkName(f.check_type)}, ${ago(f.checked_at)}.`) : null].filter(Boolean);
 }
 
 function renderRows() {
@@ -1069,7 +1079,7 @@ function renderNow() {
     meter.setAttribute("aria-label", v.title);
     meter.setAttribute("aria-valuenow", pct);
     meter.children[0].style.width = pct + "%";
-    const status = (v.check_type ? checkName(v.check_type) + ". " : "") + nowText(v) + (v.started_at ? ` Started ${ago(v.started_at)}.` : "");
+    const status = (v.check_type ? checkText(v) + ". " : "") + nowText(v) + (v.started_at ? ` Started ${ago(v.started_at)}.` : "");
     if (text.textContent !== status) text.textContent = status;
   }
   rows.forEach(li => li.remove());
