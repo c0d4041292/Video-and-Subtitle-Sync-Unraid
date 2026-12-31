@@ -124,23 +124,29 @@ def waiting():
     return [d["path"] for d in left("requests")]
 
 
+THEMES = ("system", "light", "dark")
+
+
 def settings():
     """What the person chose on the page. Anything missing or unreadable falls back to the default."""
     try:
         with open(os.path.join(CONFIG_DIR, "settings.json"), encoding="utf-8") as f:
             chosen = json.load(f)
-        kind, compact = chosen.get("default_check"), chosen.get("compact")
+        kind, compact, theme = (chosen.get(k) for k in ("default_check", "compact", "theme"))
     except (OSError, ValueError, AttributeError):
-        kind = compact = None
-    return {"default_check": kind if kind in CHECK_TYPES else CHECK_TYPES[0], "compact": compact is True}
+        kind = compact = theme = None
+    return {"default_check": kind if kind in CHECK_TYPES else CHECK_TYPES[0], "compact": compact is True,
+            "theme": theme if theme in THEMES else THEMES[0]}
 
 
-def change_settings(default_check, compact):
+def change_settings(default_check, compact, theme):
     if default_check not in CHECK_TYPES:
         raise BrowseError(400, "That is not a kind of check.")
     if not isinstance(compact, bool):
         raise BrowseError(400, "Compact lists can only be on or off.")
-    save(os.path.join(CONFIG_DIR, "settings.json"), {"default_check": default_check, "compact": compact})
+    if theme not in THEMES:
+        raise BrowseError(400, "Colors can only be system, light or dark.")
+    save(os.path.join(CONFIG_DIR, "settings.json"), {"default_check": default_check, "compact": compact, "theme": theme})
 
 
 def request_check(path, check_type):

@@ -15,13 +15,20 @@
   --note: #fff5dc;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme=light]) {
     color-scheme: dark;
     --page: #111212; --surface: #191919; --line: #333636; --hover: #202222;
     --ink: #efefef; --ink-2: #a3a8a8;
     --rest: #474b4b; --late: #eb6263; --early: #338ced; --focus: #6aabf1;
     --note: #33290f;
   }
+}
+:root[data-theme=dark] {  /* the same colors as above, chosen under Settings */
+  color-scheme: dark;
+  --page: #111212; --surface: #191919; --line: #333636; --hover: #202222;
+  --ink: #efefef; --ink-2: #a3a8a8;
+  --rest: #474b4b; --late: #eb6263; --early: #338ced; --focus: #6aabf1;
+  --note: #33290f;
 }
 * { box-sizing: border-box; }
 html { overflow-anchor: none; }  /* keepPlace() does this, also in browsers that cannot */
@@ -32,6 +39,8 @@ main { max-width: 1120px; margin: 0 auto; padding: 28px 20px 60px; }
 h1 { font-size: 20px; font-weight: 650; margin: 0; display: flex; align-items: center; gap: 10px; }
 .logo { width: 36px; height: 36px; flex: none; }
 p { margin: 0; }
+#gear { margin-left: auto; padding: 7px; display: flex; background: none; border: 1px solid transparent; border-radius: 6px; color: var(--ink-2); cursor: pointer; }
+#gear:hover, #gear[aria-pressed=true] { color: var(--ink); background: var(--surface); border-color: var(--line); }
 button, input, select { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .num { font-variant-numeric: tabular-nums; }
@@ -77,13 +86,13 @@ header { margin-bottom: 24px; }
 .replace p { margin-top: 10px; max-width: 70ch; }
 
 .buttons { display: inline-flex; flex-wrap: wrap; gap: 6px; }
-#settings { padding: 24px 0; max-width: 640px; }
-#settings fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 16px; }
+#settings { max-width: 640px; }
+#settings fieldset { border: 0; margin: 32px 0 0; padding: 0; display: grid; gap: 16px; }
 #settings legend { font-weight: 650; padding: 0; margin-bottom: 12px; }
 #settings label { display: grid; grid-template-columns: auto 1fr; gap: 0 10px; cursor: pointer; }
 #settings label span { grid-column: 2; }
 #settings input { margin: 4px 0 0; width: 16px; height: 16px; accent-color: var(--focus); }
-#look { margin-top: 32px !important; }
+#settings h2 { font-size: 24px; font-weight: 650; margin: 0 0 24px; }
 #settings > p { margin-top: 18px; }
 
 .now { margin-top: 26px; }
@@ -101,6 +110,15 @@ header { margin-bottom: 24px; }
 .tabs button { background: none; border: 0; border-bottom: 3px solid transparent; padding: 8px 0;
   cursor: pointer; color: var(--ink-2); margin-bottom: -1px; }
 .tabs button[aria-pressed=true] { color: var(--ink); font-weight: 600; border-color: var(--ink); }
+.menu { position: relative; }
+.menu > button::after { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 2px 3px 8px;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.menu > div { position: absolute; z-index: 2; top: 100%; left: -10px; margin-top: 4px; padding: 5px; min-width: 100%; display: grid;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgb(0 0 0 / .16); }
+.tabs .menu > div button { border: 0; border-radius: 5px; padding: 7px 10px; margin: 0; text-align: left; white-space: nowrap; color: var(--ink); }
+.tabs .menu > div button:hover { background: var(--hover); }
+.fix td { background: var(--hover); padding: 0 12px 12px 31px; }
+.fix .path { margin-top: 10px; }
 .filters { display: flex; gap: 8px; margin-bottom: 8px; }
 #find { width: 200px; min-width: 0; }
 #find, #library { padding: 6px 10px; background: var(--surface);
@@ -141,12 +159,12 @@ tr.episode > td:first-child { padding-left: 30px; }
 .detail.inner td { padding-left: 49px; }
 
 /* Compact lists: one line for each row. What is cut off or left out shows when the row is opened. */
-.compact tr.file > td, .compact .browse td { padding-top: 5px; padding-bottom: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.compact tr.file > td, .compact .browse tr:not(.detail) > td { padding-top: 5px; padding-bottom: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .compact .name { white-space: nowrap; max-width: 100%; box-sizing: border-box; }
 .compact .name > span:first-child, .compact .searches li { overflow: hidden; text-overflow: ellipsis; }
 .compact .name > .quiet { flex: none; }
 .compact .searches li { white-space: nowrap; }
-.compact .browse td:last-child { overflow: visible; }
+.compact .browse td + td:last-child { overflow: visible; }
 .compact .browse .state { display: inline-flex; margin-right: 14px; }
 .compact .browse .buttons { flex-wrap: nowrap; }
 .compact .folder { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
@@ -176,8 +194,8 @@ tr.episode > td:first-child { padding-left: 30px; }
 .folder { font-weight: 600; }
 .browse th { padding: 9px 12px; border-top: 1px solid var(--line); }
 .browse th:nth-child(1) { width: 48%; } .browse th:nth-child(2) { width: 26%; } .browse th:nth-child(3) { width: 26%; }
-.browse .buttons { justify-content: flex-end; }
-.browse td:last-child { text-align: right; }
+.browse td + td .buttons { justify-content: flex-end; }
+.browse td + td:last-child { text-align: right; }
 .browse td + td { overflow-wrap: break-word; }
 .browse .state { display: flex; gap: 7px; align-items: baseline; }
 .error { padding: 10px 14px; border-radius: 6px; background: var(--note); margin-bottom: 12px; }
@@ -201,7 +219,9 @@ tr.episode > td:first-child { padding-left: 30px; }
   .compact .extra .c-title { width: 56%; } .compact .extra .c-tracks { width: 18%; } .compact .extra .c-off { width: 26%; }
   .compact td, .compact th button { padding-left: 6px; padding-right: 6px; }
   .browse th:nth-child(1) { width: 36%; } .browse th:nth-child(2) { width: 36%; } .browse th:nth-child(3) { width: 28%; }
-  .tabs { gap: 4px 18px; flex-wrap: wrap; }
+  .tabs { gap: 4px 18px; flex-wrap: wrap; position: relative; }
+  .menu { position: static; }
+  .menu > div { left: 0; min-width: 200px; }
   .counts { gap: 12px 28px; }
   .headline b { font-size: 42px; }
   .filters { width: 100%; }
@@ -214,9 +234,35 @@ tr.episode > td:first-child { padding-left: 30px; }
   <div id="sample" class="banner" hidden><strong>Sample data.</strong> These titles are made up. <a href="/">Show my real results</a></div>
   <div id="alert" class="banner" role="status" hidden></div>
   <header>
-    <h1><svg class="logo" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="1 -6 271 271"><rect x="21" y="33" width="214" height="176" rx="40" fill="#fff" stroke="#262b36" stroke-width="26"/><path d="M66 100h124M66 144h36" stroke="#262b36" stroke-width="24" stroke-linecap="round"/><g fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M122 168l38 40 74-92" stroke="#fff" stroke-width="62"/><path d="M122 168l38 40 74-92" stroke="#12b347" stroke-width="32"/></g></svg>Subcheckarr</h1>
+    <h1><svg class="logo" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="1 -6 271 271"><rect x="21" y="33" width="214" height="176" rx="40" fill="#fff" stroke="#262b36" stroke-width="26"/><path d="M66 100h124M66 144h36" stroke="#262b36" stroke-width="24" stroke-linecap="round"/><g fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M122 168l38 40 74-92" stroke="#fff" stroke-width="62"/><path d="M122 168l38 40 74-92" stroke="#12b347" stroke-width="32"/></g></svg>Subcheckarr
+      <button id="gear" aria-label="Settings" title="Settings" aria-pressed="false" hidden><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="6.2"/><circle cx="12" cy="12" r="2.2"/><path stroke-width="3.2" d="M12 2.6v2M12 19.4v2M2.6 12h2M19.4 12h2M5.35 5.35l1.4 1.4M17.25 17.25l1.4 1.4M18.65 5.35l-1.4 1.4M6.75 17.25l-1.4 1.4"/></svg></button></h1>
     <p id="scan">Loading…</p>
   </header>
+
+  <section id="settings" aria-label="Settings" hidden>
+    <h2>Settings</h2>
+    <fieldset>
+      <legend>Which check runs by default</legend>
+      <label><input type="radio" name="default-check" value="full"> <strong>Full check</strong>
+        <span class="quiet">Reads the whole file. Slower, and the most reliable.</span></label>
+      <label><input type="radio" name="default-check" value="quick"> <strong>Quick check</strong>
+        <span class="quiet">Listens to about a quarter of a movie and a third of an episode. It can miss a small jump near the end. It switches to a full check when it isn't sure, and for videos with English subtitles inside the file, because reading those means reading the whole file.</span></label>
+    </fieldset>
+    <p class="quiet">This is used for the normal scan. It applies to videos checked from now on, and earlier results stay as they are. Under "Browse media" you can pick either check for a video or folder.</p>
+    <fieldset>
+      <legend>Colors</legend>
+      <label><input type="radio" name="theme" value="system"> <strong>Match the device</strong>
+        <span class="quiet">Follows the light or dark setting of each phone or computer.</span></label>
+      <label><input type="radio" name="theme" value="light"> <strong>Light</strong></label>
+      <label><input type="radio" name="theme" value="dark"> <strong>Dark</strong></label>
+    </fieldset>
+    <fieldset>
+      <legend>How lists look</legend>
+      <label><input type="checkbox" id="compact"> <strong>Compact lists</strong>
+        <span class="quiet">Shows each video, show or folder on one line. Open a row to see everything about it.</span></label>
+    </fieldset>
+    <p id="settings-note" role="status"></p>
+  </section>
 
   <div id="results" hidden>
     <section id="searches" class="searches" aria-label="Subtitle fixes" hidden>
@@ -249,22 +295,6 @@ tr.episode > td:first-child { padding-left: 30px; }
         </table>
         <p class="empty" id="browse-empty" hidden></p>
       </div>
-      <div id="settings" hidden>
-        <fieldset>
-          <legend>Which check runs by default</legend>
-          <label><input type="radio" name="default-check" value="full"> <strong>Full check</strong>
-            <span class="quiet">Reads the whole file. Slower, and the most reliable.</span></label>
-          <label><input type="radio" name="default-check" value="quick"> <strong>Quick check</strong>
-            <span class="quiet">Listens to about a quarter of a movie and a third of an episode. It can miss a small jump near the end. It switches to a full check when it isn't sure, and for videos with English subtitles inside the file, because reading those means reading the whole file.</span></label>
-        </fieldset>
-        <p class="quiet">This is used for the normal scan. It applies to videos checked from now on, and earlier results stay as they are. Under "Browse media" you can pick either check for a video or folder.</p>
-        <fieldset id="look">
-          <legend>How lists look</legend>
-          <label><input type="checkbox" id="compact"> <strong>Compact lists</strong>
-            <span class="quiet">Shows each video, show or folder on one line. Open a row to see everything about it.</span></label>
-        </fieldset>
-        <p id="settings-note" role="status"></p>
-      </div>
       <table id="table">
         <thead><tr id="head"></tr></thead>
         <tbody id="rows"></tbody>
@@ -279,7 +309,7 @@ tr.episode > td:first-child { padding-left: 30px; }
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-const REFRESH_MS = 15000, BUSY_MS = 4000, NOW_MS = 3000, STUCK_S = 180, PAGE = 300, STALLED_S = 300, TRACK_S = 5;
+const REFRESH_MS = 15000, BUSY_MS = 4000, NOW_MS = 3000, STUCK_S = 180, PAGE = 300, STALLED_S = 300, ASKED_MS = 12000, TRACK_S = 5;
 const isSample = new URLSearchParams(location.search).get("sample") === "1";
 
 const PROBLEM = {
@@ -294,11 +324,9 @@ const libraryName = n => LIBRARY[n] || n;
 const TABS = [
   ["needs_attention", "Needs attention"],
   ["could_not_check", "Could not check"],
-  ["extra_subtitles", "Extra subtitles"],
-  ["in_sync", "In sync"],
   ["browse", "Browse media"],
-  ["settings", "Settings"],
 ];
+const MORE_TABS = [["extra_subtitles", "Extra subtitles"], ["in_sync", "In sync"]];
 const FIRST_SORT = {
   needs_attention: { key: "offset", dir: -1 }, could_not_check: { key: "title", dir: 1 },
   extra_subtitles: { key: "title", dir: 1 }, in_sync: { key: "checked", dir: -1 },
@@ -314,6 +342,7 @@ let data = null, library = "", tab = "needs_attention", sort = FIRST_SORT.needs_
 /* These lists can be long, so each is loaded only while it is open, and again only after something changed. */
 const LISTS = Object.fromEntries(Object.keys(FIRST_SORT).map(key => [key, { files: null, version: "" }]));
 let folder = { path: "", roots: [], entries: null, results: {}, waiting: [], error: "" }, confirming = "";
+let menuOpen = false, beforeSettings = "needs_attention";
 let replacing = "";  // the subtitle whose "Find another subtitle" button was pressed once
 const open = new Set();
 
@@ -554,10 +583,10 @@ const FIXES = {
 };
 function replaceControl(s, file) {
   if (!data.can_replace || s.source !== "external" || s.forced || s.status === "in_sync" || !/\.srt$/i.test(s.sub_path || "")) return null;
-  const active = running(file.path), waiting = data.replace_waiting.includes(file.path), offer = data.offers?.[s.sub_path];
+  const active = running(file.path), waiting = data.replace_waiting.includes(file.path) || fixAsked.has(file.path), offer = data.offers?.[s.sub_path];
   const kinds = ["search", ...(FIXES[offer] && offer !== "search" ? [offer] : [])];
   const id = kind => `fix:${kind}:${s.sub_path}`;
-  const show = to => { replacing = to; renderRows(); };
+  const show = to => { replacing = to; renderView(); };
   if (active || waiting) {
     const now = active && active.state !== "waiting" ? active.action || "search" : "";
     return el("div", { className: "replace buttons" }, ...[...new Set([...kinds, ...(now ? [now] : [])])].map(k =>
@@ -574,7 +603,8 @@ function replaceControl(s, file) {
       const got = await getJson("/api/replace", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path: file.path, sub_path: s.sub_path, action: chosen }) });
       data.replace_waiting = got.replace_waiting; replacing = "";
-      renderRows();
+      fixAsked.add(file.path);
+      renderView();
       schedule(BUSY_MS);
     } catch (err) { yes.disabled = false; showAlert(err.message); }
   });
@@ -621,7 +651,18 @@ async function getJson(url, options) {
   return body;
 }
 
-const isWaiting = path => folder.waiting.some(p => path === p || path.startsWith(p + "/"));
+/* What was just asked for. The checker needs a moment to take a request in, and in between it is neither in the list of
+   waiting requests nor in the results. It still counts as queued then, until the results show it. */
+class Asked {
+  times = new Map();
+  add(path) { this.times.set(path, Date.now()); }
+  seen(path) { this.times.delete(path); }
+  has(path) { return Date.now() - (this.times.get(path) ?? -Infinity) < ASKED_MS; }
+  covers(path) { return [...this.times.keys()].some(p => this.has(p) && (path === p || path.startsWith(p + "/"))); }
+  get any() { return [...this.times.keys()].some(path => this.has(path)); }
+}
+const checkAsked = new Asked(), fixAsked = new Asked();
+const isWaiting = path => checkAsked.covers(path) || folder.waiting.some(p => path === p || path.startsWith(p + "/"));
 
 const CHECKS = { quick: "Quick check", full: "Full check" };
 const checkName = type => CHECKS[type] || CHECKS.full;  // results from before there were two kinds are full checks
@@ -638,6 +679,7 @@ function checkButton(path, type) {
     try {
       const { waiting } = await getJson("/api/check", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path, type }) });
+      checkAsked.add(path);
       folder.waiting = waiting; folder.error = ""; confirming = "";
       renderView();
       schedule(BUSY_MS);
@@ -686,11 +728,22 @@ function entryRow(entry) {
   } else {
     action = checkButtons(entry.path, state);
   }
-  return el("tr", { "data-key": entry.path },
+  const file = known?.file, id = "browse:" + entry.path, isOpen = open.has(id);
+  if (file) file.worst = worst(file);
+  const row = el("tr", { "data-key": entry.path },
     el("td", { title: data.settings.compact ? entry.name : "" }, entry.folder
       ? el("button", { className: "folder", "data-id": entry.path, onclick: () => openFolder(entry.path) }, entry.library ? libraryName(entry.name) : entry.name)
-      : entry.name),
+      : file ? el("button", { className: "name", "aria-expanded": String(isOpen), "data-id": id, onclick: () => {
+        open.has(id) ? open.delete(id) : open.add(id); renderFolder(); } }, el("span", {}, entry.name)) : entry.name),
     resultCell(entry, known), el("td", {}, action));
+  if (!file) return [row];
+  const wide = (cls, ...kids) => el("tr", { className: cls, "data-key": "detail:" + entry.path }, el("td", { colSpan: 3 }, ...kids));
+  if (isOpen) return [row, wide("detail", ...fileDetail(file))];
+  if (file.status !== "needs_attention" || data.settings.compact) return [row];
+  // The buttons to fix it, without having to open the row first.
+  const fixes = file.subtitles.map(s => [s, replaceControl(s, file)]).filter(([, control]) => control);
+  return fixes.length ? [row, wide("fix", ...fixes.flatMap(([s, control]) =>
+    [fixes.length > 1 ? el("div", { className: "path" }, s.sub_path.split("/").at(-1)) : null, control]).filter(Boolean))] : [row];
 }
 
 function renderFolder() {
@@ -710,7 +763,7 @@ function renderFolder() {
   $("browse-error").textContent = folder.error;
   const wanted = $("find").value.trim().toLowerCase();
   const shown = (folder.entries || []).filter(e => e.name.toLowerCase().includes(wanted));
-  patch($("entries"), shown.slice(0, limit).map(entryRow));
+  patch($("entries"), shown.slice(0, limit).flatMap(entryRow));
   $("browse-table").hidden = !shown.length;
   $("browse-empty").hidden = !!shown.length || !!folder.error;
   $("browse-empty").textContent = !folder.entries ? "Opening the folder. This can take a few seconds if the disk was asleep."
@@ -740,7 +793,9 @@ async function refreshFolder() {
   const path = folder.path;
   if (!folder.entries || folder.error) return;
   const got = await getJson("/api/browse?results=1&path=" + encodeURIComponent(path));
-  if (folder.path === path) folder = { ...folder, results: got.results, waiting: got.waiting };
+  if (folder.path !== path) return;
+  folder = { ...folder, results: got.results, waiting: got.waiting };
+  for (const e of folder.entries) if (got.results[e.name]?.requested) checkAsked.seen(e.path);
 }
 
 function showMore(total, render) {
@@ -762,8 +817,10 @@ async function loadList(key) {
 function renderView() {
   const browsing = tab === "browse", settings = tab === "settings";
   $("browser").hidden = !browsing;
+  $("results").hidden = settings;
+  $("gear").hidden = isSample;
+  $("gear").setAttribute("aria-pressed", String(settings));
   $("settings").hidden = !settings;
-  $("find").hidden = settings;
   $("library").hidden = browsing || settings || data.libraries.length < 2;
   $("find").placeholder = browsing ? "Find in this folder" : "Find a title";
   $("find").setAttribute("aria-label", $("find").placeholder);
@@ -772,7 +829,14 @@ function renderView() {
   $("foot").textContent = "";
   if (browsing) return renderFolder();
   for (const box of document.getElementsByName("default-check")) box.checked = box.value === data.settings.default_check;
+  for (const box of document.getElementsByName("theme")) box.checked = box.value === data.settings.theme;
   $("compact").checked = data.settings.compact;
+}
+
+function fileDetail(f) {
+  return [el("div", { className: "path" }, f.path),
+    f.subtitles.length ? el("ul", {}, ...f.subtitles.map(s => subtitleItem(s, f))) : null,
+    f.checked_at ? el("p", { className: "quiet" }, `${checkName(f.check_type)}, ${ago(f.checked_at)}.`) : null].filter(Boolean);
 }
 
 function renderRows() {
@@ -789,10 +853,7 @@ function renderRows() {
     if (!open.has(String(f.id))) return [row];
     if (f.episodes) return [row, ...f.episodes.sort(byEpisode).flatMap(e => rows(e, true))];
     return [row, el("tr", { className: inner ? "detail inner" : "detail", "data-key": "detail:" + f.id }, el("td", { colSpan: cols.length },
-      el("div", { className: "path" }, f.path),
-      f.subtitles.length ? el("ul", {}, ...f.subtitles.map(s => subtitleItem(s, f))) : null,
-      f.checked_at ? el("p", { className: "quiet" }, `${checkName(f.check_type)}, ${ago(f.checked_at)}.`) : null,
-      isSample ? null : checkButtons(f.path, isWaiting(f.path) ? "Queued" : "")))];
+      ...fileDetail(f), isSample ? null : checkButtons(f.path, isWaiting(f.path) ? "Queued" : "")))];
   }
   $("table").className = { could_not_check: "failed", in_sync: "synced", extra_subtitles: "extra" }[tab] || "";
   patch($("rows"), shown.slice(0, limit).flatMap(f => rows(f, false)));
@@ -819,18 +880,30 @@ function renderHead() {
   }));
 }
 
+function openTab(key) {
+  if (tab !== key) { $("find").value = ""; limit = PAGE; $("settings-note").textContent = ""; }
+  tab = key; menuOpen = false;
+  if (TAB_COLUMNS[key]) { sort = FIRST_SORT[key]; renderHead(); }
+  renderTabs(); renderView();
+  if (key === "browse" && !folder.entries) openFolder(folder.path);
+  if (LISTS[key]) loadList(key).then(() => tab === key && keepPlace(renderRows), lostContact);
+}
+
 function renderTabs() {
-  const counts = libraryCounts();
-  patch($("tabs"), TABS.filter(([key]) => !isSample || TAB_COLUMNS[key]).map(([key, label]) =>
-    el("button", { "aria-pressed": String(tab === key), onclick: () => {
-      if (tab !== key) { $("find").value = ""; limit = PAGE; $("settings-note").textContent = ""; }
-      tab = key;
-      if (TAB_COLUMNS[key]) { sort = FIRST_SORT[key]; renderHead(); }
-      renderTabs(); renderView();
-      if (key === "browse" && !folder.entries) openFolder(folder.path);
-      if (LISTS[key]) loadList(key).then(() => tab === key && keepPlace(renderRows), lostContact);
-      $("tabs").querySelector("[aria-pressed=true]").focus();
-    } }, !TAB_COLUMNS[key] ? label : `${label} (${count(counts[key])})`)));
+  const counts = libraryCounts(), focused = $("tabs").contains(document.activeElement) && document.activeElement.dataset.id;
+  const name = ([key, label]) => TAB_COLUMNS[key] ? `${label} (${count(counts[key])})` : label;
+  const focusTab = () => $("tabs").querySelector("[aria-pressed=true]")?.focus({ preventScroll: true });
+  const button = entry => el("button", { "aria-pressed": String(tab === entry[0]), "data-id": "tab:" + entry[0],
+    onclick: () => { openTab(entry[0]); focusTab(); } }, name(entry));
+  const chosen = MORE_TABS.find(([key]) => key === tab);
+  const toggle = el("button", { "aria-pressed": String(!!chosen), "aria-expanded": String(menuOpen), "data-id": "tab:more",
+    onclick: () => { menuOpen = !menuOpen; renderTabs(); } }, chosen ? name(chosen) : "More");
+  const menu = el("div", { className: "menu" }, toggle, menuOpen ? el("div", {}, ...MORE_TABS.map(entry =>
+    el("button", { "data-id": "tab:" + entry[0], onclick: () => { openTab(entry[0]); focusTab(); } }, name(entry)))) : null);
+  patch($("tabs"), [...TABS.filter(([key]) => !isSample || TAB_COLUMNS[key]).map(button), menu]);
+  // Without preventScroll, every refresh would scroll up to the tab that was clicked last.
+  if (focused && !$("tabs").contains(document.activeElement))
+    ($("tabs").querySelector(`[data-id="${focused}"]`) || toggle).focus({ preventScroll: true });
 }
 
 function addCounts(list) {
@@ -881,7 +954,7 @@ function length(s) {
 }
 function nowText(v) {
   const moved = v.progress_at || (v.progress == null ? v.started_at : null);
-  if (v.progress >= 1) return "Comparing the subtitles with the speech. This can take a minute.";
+  if (v.progress >= 1) return "Comparing the subtitles with the speech. This can take a few minutes.";
   if (moved && secondsBetween(moved, data.now) > STUCK_S) return `No progress for ${span(secondsBetween(moved, data.now))}. The disk may be busy.`;
   if (v.progress == null) return "Opening the file.";
   if (v.check_type === "quick") return "Reading parts of the file.";
@@ -959,6 +1032,7 @@ function showAlert(text) { $("alert").hidden = !text; if ($("alert").textContent
 function render() {
   $("sample").hidden = !data.sample;
   $("results").hidden = !!data.error;
+  if (data.error) $("settings").hidden = $("gear").hidden = true;
   if (data.error) {
     const waiting = data.error.code === "no_results";
     showAlert(waiting ? "" : data.error.message);
@@ -967,14 +1041,12 @@ function render() {
     return;
   }
   document.body.classList.toggle("compact", data.settings.compact);
+  document.documentElement.dataset.theme = data.settings.theme;
   $("scan").textContent = scanLine();
   showAlert(alertText());
   renderProgress(); renderNow(); renderSearches(); renderView();
   if (!$("head").children.length) renderHead();
-  const tabFocused = $("tabs").contains(document.activeElement);
   renderTabs();
-  // Without preventScroll, every refresh would scroll up to the tab that was clicked last.
-  if (tabFocused) $("tabs").querySelector("[aria-pressed=true]").focus({ preventScroll: true });
 }
 
 function lostContact(e) {
@@ -994,7 +1066,8 @@ async function refresh() {
     }
     keepPlace(render);
   } catch (e) { lostContact(e); }
-  schedule(data?.requested || data?.waiting?.length || replaceBusy() ? BUSY_MS : REFRESH_MS);
+  for (const r of data?.replacements || []) if (r.state !== "done") fixAsked.seen(r.path);
+  schedule(checkAsked.any || fixAsked.any || data?.requested || data?.waiting?.length || replaceBusy() ? BUSY_MS : REFRESH_MS);
 }
 
 $("rows").addEventListener("click", e => {
@@ -1005,14 +1078,24 @@ $("rows").addEventListener("click", e => {
   renderRows();
   document.querySelector(`.name[data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
 });
+$("gear").addEventListener("click", () => {
+  if (tab !== "settings") beforeSettings = tab;
+  openTab(tab === "settings" ? beforeSettings : "settings");
+  scrollTo(0, 0);
+});
+document.addEventListener("click", e => { if (menuOpen && !e.target.closest(".menu")) { menuOpen = false; renderTabs(); } });
+document.addEventListener("keydown", e => {
+  if (menuOpen && e.key === "Escape") { menuOpen = false; renderTabs(); $("tabs").querySelector("[data-id='tab:more']").focus({ preventScroll: true }); }
+});
 $("settings").addEventListener("change", async e => {
   const note = $("settings-note");
   note.textContent = "Saving.";
   try {
     const got = await getJson("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ default_check: document.querySelector("[name=default-check]:checked").value, compact: $("compact").checked }) });
+      body: JSON.stringify({ default_check: document.querySelector("[name=default-check]:checked").value, compact: $("compact").checked,
+        theme: document.querySelector("[name=theme]:checked").value }) });
     data.settings = got.settings;
-    note.textContent = e.target.id === "compact" ? `Saved. Compact lists are ${got.settings.compact ? "on" : "off"}.`
+    note.textContent = e.target.name === "theme" ? "Saved." : e.target.id === "compact" ? `Saved. Compact lists are ${got.settings.compact ? "on" : "off"}.`
       : `Saved. The normal scan now uses the ${checkName(got.settings.default_check).toLowerCase()}.`;
   } catch (err) { note.textContent = err.message; }
   render();

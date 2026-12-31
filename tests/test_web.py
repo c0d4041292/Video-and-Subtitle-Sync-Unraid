@@ -112,6 +112,8 @@ def test_results(site):
         assert {f["status"] for f in got["files"]} == {kind} and got["last_checked"] == status["last_checked"]
         assert kind != "extra_subtitles" or all(len(f["subtitles"]) > 1 for f in got["files"])
     assert browse(site, site.movies)[1]["results"]["One (2001)"] == {"counts": {"in_sync": 1}, "requested": 1}
+    inside = browse(site, site.movies + "/One (2001)")[1]["results"]["One (2001).mkv"]["file"]
+    assert inside["path"] == path and inside["status"] == "in_sync" and len(inside["subtitles"]) == 1
     assert site("/api/browse")[1]["results"]["Films"]["counts"] == {"in_sync": 1}
 
 
@@ -209,7 +211,8 @@ def test_progress(site):
 
 def test_settings(site):
     chosen = site.root / "config" / "settings.json"
-    start, picked = {"default_check": "full", "compact": False}, {"default_check": "quick", "compact": True}
+    start, picked = ({"default_check": "full", "compact": False, "theme": "system"},
+                     {"default_check": "quick", "compact": True, "theme": "dark"})
     assert site("/api/status")[1]["settings"] == start
     assert site("/api/settings", picked) == (200, {"settings": picked})
     assert json.loads(chosen.read_text()) == picked and not list(chosen.parent.glob("*.tmp"))
@@ -218,9 +221,12 @@ def test_settings(site):
         assert site("/api/settings", {**picked, "default_check": bad})[0] == 400
     for bad in ("yes", None, 1, []):
         assert site("/api/settings", {**picked, "compact": bad})[0] == 400
+    for bad in ("pink", None, '"><script>', ["dark"]):
+        assert site("/api/settings", {**picked, "theme": bad})[0] == 400
+    assert '<html lang="en" data-theme="dark">' in server.page().decode()
     assert site("/api/status")[1]["settings"] == picked
     chosen.write_text('{"default_check": "quick"}')             # saved before there were compact lists
-    assert site("/api/status")[1]["settings"] == {**picked, "compact": False}
+    assert site("/api/status")[1]["settings"] == {**start, "default_check": "quick"}
     for broken in ("", "[]", '{"default_check": "x"}', '{"default_check": []}'):
         chosen.write_text(broken)
         assert site("/api/status")[1]["settings"] == start
