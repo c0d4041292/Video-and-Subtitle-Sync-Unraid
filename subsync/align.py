@@ -225,11 +225,12 @@ def _align(speech, cues, max_offset_s, bias_s, ratios, spans=None):
     at, before, after, jumps = None, 0.0, 0.0, 0
     # Steady steps: neighbours agree with each other but not with one straight line.
     flat = np.abs(o - typical)
-    if np.sum(np.abs(resid) > 0.4) >= 2 and _has_step(o - slope * t if ratio != 1 else o):
+    level = o - slope * t if ratio != 1 else o
+    if np.sum(np.abs(resid) > 0.4) >= 2 and (step := _step(level)):
         kind = "jump"
         worst = float(o[np.abs(o).argmax()])
         drift = float(np.median(o[-2:]) - np.median(o[:2]))
-        ks = [int(k) + 1 for k in np.flatnonzero(np.abs(np.diff(o)) > 0.4)]
+        ks = [int(k) + 1 for k in np.flatnonzero(np.abs(np.diff(level)) > 0.4)] or [step]   # or spread over some windows
         ks = [k for i, k in enumerate(ks) if i == 0 or k - ks[i - 1] > 1]       # one mixed window is not a change
         at, jumps = float((t[ks[0] - 1] + t[ks[0]]) / 2), len(ks)
         before, after = float(np.median(o[:ks[0]])), float(np.median(o[ks[-1]:]))
@@ -245,14 +246,14 @@ def _align(speech, cues, max_offset_s, bias_s, ratios, spans=None):
     return Result(typical, float(drift), float(worst), confidence, kind, points, at, before, after, jumps, gap)
 
 
-def _has_step(o):
-    """A change of more than 0.4 s that at least two windows on each side agree on."""
+def _step(o):
+    """Where a change of more than 0.4 s starts that at least two windows on each side agree on, or None."""
     for k in range(2, len(o) - 1):
         a, b = o[k - 2:k], o[k:k + 2]
         if np.ptp(a) < 0.3 and np.ptp(b) < 0.3 and abs(a.mean() - b.mean()) > 0.4:
-            return True
+            return k
     for k in range(2, len(o) - 2):          # one mixed window sits on the cut
         a, b = o[k - 2:k], o[k + 1:k + 3]
         if np.ptp(a) < 0.3 and np.ptp(b) < 0.3 and abs(a.mean() - b.mean()) > 0.4:
-            return True
-    return False
+            return k
+    return None

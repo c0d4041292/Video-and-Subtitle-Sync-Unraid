@@ -386,6 +386,37 @@ def test_automatic_searches_from_the_settings_page(film, monkeypatch):
         assert replace.auto_searches() == want
 
 
+def test_pause_doubles_until_a_search_works(film, monkeypatch):
+    stand = film.start([])
+    up = os.environ["BAZARR_URL"]
+    monkeypatch.setenv("BAZARR_URL", "http://127.0.0.1:9")
+    pauses = []
+    for _ in range(8):
+        film.worker.one(film.press())
+        assert film.last()["result"] == "failed"
+        pauses.append(round((film.worker.auto_after - replace.time.time()) / 60))
+    assert pauses == [15, 30, 60, 120, 240, 480, 720, 720]
+    monkeypatch.setenv("BAZARR_URL", up)
+    old = film.sub.read_bytes()
+    film.worker.one(film.press("sync"))
+    assert film.last()["result"] == "synced" and film.worker.troubles == 8          # says nothing about the sites
+    film.sub.write_bytes(old)
+    film.worker.one(film.press())
+    assert film.last()["result"] == "kept" and film.worker.troubles == 0 and film.worker.auto_after == 0
+
+
+def test_throttled_sites_pause_searches_even_if_the_sync_works(film, monkeypatch):
+    film.start([])
+    for way in ("reject", "search"):
+        monkeypatch.setattr(type(bazarr.connect()), way, lambda self, *a: lambda pause: "All providers are throttled")
+    for n in (1, 2):
+        film.sub.write_text(text(1, offset=4))
+        film.worker.one(film.press())
+        assert film.worker.troubles == n
+        film.worker.one(follow(film))
+        assert film.last()["result"] == "synced" and film.worker.troubles == n
+
+
 def test_troublesome_video_does_not_hold_up_the_rest(film, monkeypatch):
     film.start([])
     monkeypatch.setattr(replace.config, "AUTO_SEARCHES", 300)
@@ -474,7 +505,6 @@ def test_automatic_search(film, monkeypatch):
     film.worker.one(film.store.replacement("waiting"))               # Bazarr is down: later, not never
     film.store.db.execute("UPDATE replacements SET requested_at='2020-01-01T00:00:00Z'")
     flag()
-    film.worker.trouble()                                            # twice in a row is not about one video
     assert waiting() == (1, None)
     film.worker.auto_after = 0
     assert waiting()[1]["auto"] == 1

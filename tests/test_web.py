@@ -106,7 +106,7 @@ def test_results(site):
     db.close()
     status = site("/api/status")[1]
     assert status["requested"] == 1 and "files" not in status
-    for kind in ("in_sync", "extra_subtitles", "needs_attention", "could_not_check"):
+    for kind in ("in_sync", "extra_subtitles", "needs_attention", "could_not_check", "foreign_language"):
         got = site("/api/files?status=" + kind)[1]
         assert len(got["files"]) == sum(lib["counts"][kind] for lib in status["libraries"]) > 1
         assert {f["status"] for f in got["files"]} == {kind} and got["last_checked"] == status["last_checked"]
