@@ -108,6 +108,9 @@ def test_results(site):
     assert status["requested"] == 1 and {f["status"] for f in status["files"]} == {"needs_attention", "could_not_check"}
     synced = site("/api/in-sync")[1]["files"]
     assert len(synced) == sum(lib["counts"]["in_sync"] for lib in status["libraries"])
+    extra = site("/api/extra-subtitles")[1]["files"]
+    assert len(extra) == sum(lib["counts"]["extra_subtitles"] for lib in status["libraries"]) == 2
+    assert all(len(f["subtitles"]) > 1 for f in extra)
     assert browse(site, site.movies)[1]["results"]["One (2001)"] == {"counts": {"in_sync": 1}, "requested": 1}
     assert site("/api/browse")[1]["results"]["Films"]["counts"] == {"in_sync": 1}
 

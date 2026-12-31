@@ -92,6 +92,13 @@ def build():
         fid = add(f"Sample Movie {n + 1:03}", "in_sync", checked=ago(hours=1, minutes=n))
         subtitle(fid, "in_sync", None, None, source="embedded",
                  numbers=((n % 5 - 2) / 10, 0.0, (n % 5 - 2) / 10, 0.95, "high"))
+    for title, tracks in (("Clockwork Orchard (2004)", 2), ("The Salt Road (1996)", 3)):
+        fid = add(title, "extra_subtitles", "multiple_subtitles",
+                  f"This video has {tracks} English subtitles. Their timing is fine.", ago(minutes=44))
+        for n in range(tracks):
+            subtitle(fid, "in_sync", None, None, source="external" if n else "embedded",
+                     path=f"/media/movies/{title}/{title}.en{n}.srt" if n else None,
+                     numbers=(n / 10, 0.0, n / 10, 0.94, "high"))
     for title, progress in (("Sample Movie 147", 0.43), ("Sample Movie 148", None)):
         db.execute("UPDATE files SET duration_s = 6600, check_started_at = ?, progress = ?, progress_at = ? "
                    "WHERE id = ?", (ago(seconds=95), progress, ago(seconds=2) if progress else None,

@@ -10,7 +10,7 @@
   color-scheme: light;
   --page: #f3f4f4; --surface: #ffffff; --line: #dcdfdf; --hover: #f7f8f8;
   --ink: #191919; --ink-2: #5c6060;
-  --good: #0aac23; --warn: #fbb315; --bad: #dc3c3d; --rest: #cfd3d3;
+  --good: #0aac23; --warn: #fbb315; --bad: #dc3c3d; --rest: #cfd3d3; --extra: #257de0;
   --late: #dc3c3d; --early: #257de0; --focus: #257de0;
   --note: #fff5dc;
 }
@@ -56,7 +56,8 @@ header { margin-bottom: 24px; }
 .counts dt { color: var(--ink-2); font-size: 14px; display: flex; align-items: center; gap: 7px; }
 .counts dd { margin: 0; font-size: 24px; font-weight: 600; line-height: 1.3; }
 .key { width: 10px; height: 10px; border-radius: 3px; flex: none; }
-.in_sync { background: var(--good); } .needs_attention { background: var(--warn); }
+.in_sync { background: var(--good); } .extra_subtitles { background: var(--extra); }
+.needs_attention { background: var(--warn); }
 .could_not_check { background: var(--bad); } .remaining { background: var(--rest); }
 
 .libs { display: grid; grid-template-columns: max-content minmax(60px, 260px) max-content; gap: 8px 14px;
@@ -116,6 +117,7 @@ tr.file > td:first-child { padding-left: 8px; }
   border: solid var(--ink-2); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
 .name[aria-expanded=true]::before { transform: rotate(45deg); }
 .c-title { width: 29%; } .c-why { width: 26%; } .c-off { width: 14%; }
+.extra .c-title { width: 46%; } .extra .c-tracks { width: 20%; }
 .c-drift { width: 10%; } .c-conf { width: 11%; } .c-when { width: 10%; }
 
 /* Offset against the audio: centre line is the audio, left is early, right is late. */
@@ -160,6 +162,7 @@ tr.episode > td:first-child { padding-left: 30px; }
   .c-title { width: 64%; } .c-off { width: 36%; }
   .failed .c-title { width: 48%; } .failed .c-why { display: table-cell; width: 52%; }
   .synced .c-title { width: 64%; }
+  .extra .c-title { width: 42%; } .extra .c-tracks { width: 28%; } .extra .c-off { width: 30%; }
   .browse th:nth-child(1) { width: 36%; } .browse th:nth-child(2) { width: 36%; } .browse th:nth-child(3) { width: 28%; }
   .tabs { gap: 4px 18px; flex-wrap: wrap; }
   .counts { gap: 12px 28px; }
@@ -248,21 +251,28 @@ const libraryName = n => LIBRARY[n] || n;
 const TABS = [
   ["needs_attention", "Needs attention"],
   ["could_not_check", "Could not check"],
+  ["extra_subtitles", "Extra subtitles"],
   ["in_sync", "In sync"],
   ["browse", "Browse media"],
   ["settings", "Settings"],
 ];
 const FIRST_SORT = {
-  needs_attention: { key: "offset", dir: -1 }, could_not_check: { key: "title", dir: 1 }, in_sync: { key: "checked", dir: -1 },
+  needs_attention: { key: "offset", dir: -1 }, could_not_check: { key: "title", dir: 1 },
+  extra_subtitles: { key: "title", dir: 1 }, in_sync: { key: "checked", dir: -1 },
 };
 const EMPTY = {
   needs_attention: "Nothing checked so far needs attention.",
   could_not_check: "Everything checked so far gave a usable answer.",
+  extra_subtitles: "No video checked so far has more than one English subtitle with good timing.",
   in_sync: "Nothing has been found in sync yet.",
 };
 
 let data = null, library = "", tab = "needs_attention", sort = FIRST_SORT.needs_attention, limit = PAGE;
-let inSync = { files: null, version: "" };  // loaded only when that list is open
+/* These lists can be long, so each is loaded only while it is open. */
+const LISTS = {
+  in_sync: { url: "/api/in-sync", files: null, version: "" },
+  extra_subtitles: { url: "/api/extra-subtitles", files: null, version: "" },
+};
 let folder = { path: "", roots: [], entries: null, results: {}, waiting: [], error: "" }, confirming = "";
 let replacing = "";  // the subtitle whose "Find another subtitle" button was pressed once
 const open = new Set();
@@ -309,7 +319,8 @@ function confidenceText(s) {
 /* A file is listed by its worst subtitle: the one furthest from the audio. */
 const size = s => Math.abs(s.max_offset_s ?? s.offset_s ?? 0);
 function worst(file) {
-  const same = file.subtitles.filter(s => s.status === file.status);
+  const status = file.status === "extra_subtitles" ? "in_sync" : file.status;
+  const same = file.subtitles.filter(s => s.status === status);
   return (same.length ? same : file.subtitles).reduce((a, b) => a && size(a) >= size(b) ? a : b, null) || {};
 }
 
@@ -347,9 +358,12 @@ function group(key, episodes) {
 }
 const byEpisode = (a, b) => (a.season ?? 0) - (b.season ?? 0) || (a.episode ?? 0) - (b.episode ?? 0) || a.title.localeCompare(b.title);
 
+const englishCount = f => f.subtitles.filter(s => !s.forced).length;
+
 const COLUMNS = {
   title: { label: "Title", cls: "c-title", first: 1, value: f => f.title.toLowerCase() },
   why: { label: "Reason", cls: "c-why", first: 1, value: f => PROBLEM[f.reason] || f.message || "" },
+  tracks: { label: "English subtitles", cls: "c-tracks", first: -1, value: f => Math.max(...(f.episodes || [f]).map(englishCount)) },
   offset: { label: "Offset", cls: "c-off", first: -1, value: f => f.worst.offset_s == null ? null : size(f.worst) },
   drift: { label: "Drift", cls: "c-drift", first: -1, value: f => f.worst.drift_s == null ? null : Math.abs(f.worst.drift_s) },
   confidence: { label: "Confidence", cls: "c-conf", first: -1, value: f => f.worst.confidence },
@@ -358,6 +372,7 @@ const COLUMNS = {
 const TAB_COLUMNS = {
   needs_attention: ["title", "why", "offset", "drift", "confidence", "checked"],
   could_not_check: ["title", "why", "checked"],
+  extra_subtitles: ["title", "tracks", "offset", "checked"],
   in_sync: ["title", "offset", "drift", "confidence", "checked"],
 };
 
@@ -382,6 +397,10 @@ function cell(key, f) {
   if (key === "title") {
     td.append(el("button", { className: "name", "aria-expanded": String(open.has(String(f.id))), "data-id": f.id }, el("span", {}, f.title,
       f.episodes ? el("div", { className: "quiet light" }, plural(f.episodes.length, "episode")) : null)));
+  } else if (key === "tracks") {
+    td.classList.add("num");
+    const counts = (f.episodes || [f]).map(englishCount), low = Math.min(...counts), high = Math.max(...counts);
+    td.append(low === high ? count(low) : `${count(low)} to ${count(high)}`);
   } else if (key === "why" && f.episodes) {
     td.append(...f.ranked.map(([r, n]) => el("div", {}, f.ranked.length > 1 ? `${r} (${n})` : r)));
   } else if (key === "offset" && f.episodes) {
@@ -505,7 +524,7 @@ function checkButton(path, type) {
 }
 
 /* ---- Browse media ---- */
-const STATUS = { in_sync: "In sync", needs_attention: "Needs attention", could_not_check: "Could not check", pending: "Not checked yet", checking: "Checking now" };
+const STATUS = { in_sync: "In sync", extra_subtitles: "Extra subtitles", needs_attention: "Needs attention", could_not_check: "Could not check", pending: "Not checked yet", checking: "Checking now" };
 
 function resultCell(entry, known) {
   const td = el("td", {});
@@ -595,13 +614,13 @@ function showMore(total, render) {
     `Show more (${count(total - limit)} left)`));
 }
 
-async function loadInSync() {
-  const version = `${addCounts(data.libraries).in_sync} ${data.last_checked}`;
-  if (inSync.version === version) return;
-  const got = await getJson("/api/in-sync" + (isSample ? "?sample=1" : ""));
+async function loadList(key) {
+  const list = LISTS[key], version = `${addCounts(data.libraries)[key]} ${data.last_checked}`;
+  if (list.version === version) return;
+  const got = await getJson(list.url + (isSample ? "?sample=1" : ""));
   if (got.error) return;
   got.files.forEach(f => f.worst = worst(f));
-  inSync = { files: got.files, version };
+  Object.assign(list, { files: got.files, version });
 }
 
 function renderView() {
@@ -621,8 +640,8 @@ function renderView() {
 
 function renderRows() {
   const wanted = $("find").value.trim().toLowerCase();
-  const loading = tab === "in_sync" && !inSync.files;
-  const inTab = (tab === "in_sync" ? inSync.files || [] : data.files).filter(f => f.status === tab && (!library || f.library === library));
+  const list = LISTS[tab], loading = list && !list.files;
+  const inTab = (list ? list.files || [] : data.files).filter(f => f.status === tab && (!library || f.library === library));
   const shown = groupSeries(inTab.filter(f => `${f.title} ${f.series || ""}`.toLowerCase().includes(wanted))).sort(compare);
   const cols = TAB_COLUMNS[tab];
   const focused = document.activeElement?.dataset?.id;
@@ -638,7 +657,7 @@ function renderRows() {
       f.checked_at ? el("p", { className: "quiet" }, `${checkName(f.check_type)}, ${ago(f.checked_at)}.`) : null,
       isSample ? null : checkButtons(f.path, isWaiting(f.path) ? "Queued" : "")))];
   }
-  $("table").className = { could_not_check: "failed", in_sync: "synced" }[tab] || "";
+  $("table").className = { could_not_check: "failed", in_sync: "synced", extra_subtitles: "extra" }[tab] || "";
   $("rows").replaceChildren(...shown.slice(0, limit).flatMap(f => rows(f, false)));
   if (focused) document.querySelector(`[data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 
@@ -672,7 +691,7 @@ function renderTabs() {
       if (TAB_COLUMNS[key]) { sort = FIRST_SORT[key]; renderHead(); }
       renderTabs(); renderView();
       if (key === "browse" && !folder.entries) openFolder(folder.path);
-      if (key === "in_sync") loadInSync().then(() => tab === key && renderRows(), lostContact);
+      if (LISTS[key]) loadList(key).then(() => tab === key && renderRows(), lostContact);
       $("tabs").querySelector("[aria-pressed=true]").focus();
     } }, !TAB_COLUMNS[key] ? label : `${label} (${count(counts[key])})`)));
 }
@@ -682,14 +701,14 @@ function addCounts(list) {
   for (const l of list) for (const [k, n] of Object.entries(l.counts)) sum[k] = (sum[k] || 0) + n;
   const get = k => sum[k] || 0;
   const remaining = get("pending") + get("checking");
-  const checked = get("in_sync") + get("needs_attention") + get("could_not_check");
+  const checked = get("in_sync") + get("extra_subtitles") + get("needs_attention") + get("could_not_check");
   const total = checked + remaining;
-  return { in_sync: get("in_sync"), needs_attention: get("needs_attention"), could_not_check: get("could_not_check"),
+  return { in_sync: get("in_sync"), extra_subtitles: get("extra_subtitles"), needs_attention: get("needs_attention"), could_not_check: get("could_not_check"),
     remaining, checked, total, percent: total ? Math.floor(checked / total * 100) : 0 };  // never 100% early
 }
 const libraryCounts = () => addCounts(data.libraries.filter(l => !library || l.name === library));
 
-const PARTS = [["in_sync", "In sync"], ["needs_attention", "Needs attention"],
+const PARTS = [["in_sync", "In sync"], ["extra_subtitles", "Extra subtitles"], ["needs_attention", "Needs attention"],
   ["could_not_check", "Could not check"], ["remaining", "Remaining"]];
 const segments = c => PARTS.filter(([k]) => c[k]).map(([k]) => {
   const seg = el("i", { className: k }); seg.style.flex = `${c[k]} 1 0`; return seg;
@@ -833,7 +852,7 @@ async function refresh() {
     if (!data.error) {
       folder.waiting = data.waiting;
       if (tab === "browse") await refreshFolder();
-      if (tab === "in_sync") await loadInSync();
+      if (LISTS[tab]) await loadList(tab);
     }
     render();
   } catch (e) { lostContact(e); }

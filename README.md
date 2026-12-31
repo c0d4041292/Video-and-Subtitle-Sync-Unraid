@@ -16,8 +16,9 @@ Then open `http://<server address>:8585`. The page has no sign-in, so keep it on
 `--trial` checks only about 20 random videos. Leave it out to check everything, which can take days on a large library.
 Repeat `--tv` for each TV or anime folder. Add `--also "Movie Name (2001)"` for a video that you know is out of sync.
 
-The page lists what needs attention, what could not be checked and what is in sync. Under "Browse media" you can open
-your folders and check a video, a season or a whole show straight away, ahead of the normal scan.
+The page lists what needs attention, what could not be checked, videos with more than one English subtitle whose
+timing is fine, and what is in sync. Under "Browse media" you can open your folders and check a video, a season or a
+whole show straight away, ahead of the normal scan.
 
 ## Find another subtitle with Bazarr (optional)
 Add `--bazarr 6767` to the install command, with the port Bazarr has on this server, or give a full address such as

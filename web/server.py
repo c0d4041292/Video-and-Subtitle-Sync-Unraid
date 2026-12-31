@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 DB_PATH = os.environ.get("RESULTS_DB", "/config/results.db")
 PORT = int(os.environ.get("PORT", "8585"))
 FORMAT_VERSION = 1
-STATUSES = ("pending", "checking", "in_sync", "needs_attention", "could_not_check")
+STATUSES = ("pending", "checking", "in_sync", "extra_subtitles", "needs_attention", "could_not_check")
 
 
 # Added to version 1 later on, with what to assume when an older results file lacks them.
@@ -85,7 +85,7 @@ def files_with(db, col, statuses):
 
 
 def read_results(db):
-    """The scan row, counts per library and status, and the files that are not in sync."""
+    """The scan row, counts per library and status, and the files with a problem."""
     col = start_reading(db)
     scan = db.execute(
         "SELECT state, started_at, finished_at, heartbeat_at, next_scan_at, message "
@@ -124,6 +124,11 @@ def read_progress(db):
 def read_in_sync(db):
     """Kept apart from the rest, because on a full library this is nearly every video."""
     return {"files": files_with(db, start_reading(db), ("in_sync",))}
+
+
+def read_extra_subtitles(db):
+    """In sync, but with more than one English subtitle. Apart as well, because it can be long."""
+    return {"files": files_with(db, start_reading(db), ("extra_subtitles",))}
 
 
 def read_folder(db, folder):
@@ -297,6 +302,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply_json(200, results_payload(read_progress, use_sample))
         elif url.path == "/api/in-sync":
             self.reply_json(200, results_payload(read_in_sync, use_sample))
+        elif url.path == "/api/extra-subtitles":
+            self.reply_json(200, results_payload(read_extra_subtitles, use_sample))
         elif url.path == "/api/browse":
             self.reply_or_error(lambda: browse_payload(query.get("path", ""), query.get("results") == "1"))
         elif url.path == "/healthz":
