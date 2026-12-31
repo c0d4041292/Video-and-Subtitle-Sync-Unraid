@@ -3,7 +3,7 @@ import os
 import re
 import tempfile
 
-from . import config, media
+from . import config, media, saved
 from .align import STEP, align, quick_spans
 
 
@@ -185,16 +185,23 @@ def check(path, subs, report=None, quick=False):
     quick = quick and not embedded
     base["check_type"] = "quick" if quick else "full"
     tell(None, base["check_type"])
+    speech = None if embedded else saved.load(path, audio)
+    if speech is not None and not complete(speech, duration):
+        speech = None
+    if speech is not None:
+        base["check_type"], quick = "full", False
     if quick:
         rows = _quick(path, audio, external, duration, lambda s: tell(min(s / duration, 0.999), "quick"))
         if rows:
             return dict(base, **summary(rows)), rows
         base["check_type"] = "full"
         tell(None)
-    with tempfile.TemporaryDirectory(prefix="subsync-") as tmp:
-        speech, cues = media.read(path, embedded, audio, tmp, duration and (lambda s: tell(min(s / duration, 0.999))))
+    read, cues = speech is None, {}
+    if read:
+        with tempfile.TemporaryDirectory(prefix="subsync-") as tmp:
+            speech, cues = media.read(path, embedded, audio, tmp, duration and (lambda s: tell(min(s / duration, 0.999))))
     tell(1.0)
-    if duration and len(speech) * 512 / 16000 < duration * 0.9 - 60:
+    if not complete(speech, duration):
         return dict(base, reason="read_error", message="The audio stops well before the end of the file."), []
 
     rows = []
@@ -207,7 +214,20 @@ def check(path, subs, report=None, quick=False):
             language=tags.get("language"), title=tags.get("title"), forced=int(bool(s["disposition"].get("forced"))),
             unsupported=s["index"] not in cues)))
     rows += [judge(speech, found, row) for row, found in _external_rows(external)]
-    return (dict(base, **summary(rows)), rows) if rows else none
+    if not rows:
+        return none
+    result = summary(rows)
+    # Work on a separate .srt file may follow, and needs the speech again.
+    if result["status"] not in ("needs_attention", "could_not_check") or not any(
+            p.lower().endswith(".srt") and not forced for p, _, forced in external):
+        saved.forget(path)
+    elif read:
+        saved.save(path, audio, speech)
+    return dict(base, **result), rows
+
+
+def complete(speech, duration):
+    return not duration or len(speech) * 512 / 16000 >= duration * 0.9 - 60
 
 
 def summary(rows):

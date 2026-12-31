@@ -14,7 +14,7 @@ import pytest
 
 sys.path[:0] = [os.path.dirname(__file__), os.path.dirname(os.path.dirname(__file__))]
 from make_samples import movie, srt, subtitles
-from subsync import config, media, store
+from subsync import config, media, saved, store
 from subsync import __main__ as app
 from subsync.align import STEP, cue_signal
 from subsync.check import _ext_tags, check, externals, judge, summary
@@ -149,6 +149,54 @@ def test_quick_check(lib, tmp_path):
     assert cols["reason"] == "jump" and abs(rows[0]["max_offset_s"] - 5) < 0.3
     cols, rows = run(subtitles(movie(8, 45)[1], 1))              # no clear answer: the whole file is read
     assert (cols["reason"], cols["check_type"]) == ("unclear", "full") and got[-1] == (got[0][0], 1.0, "full")
+
+
+def test_flagged_video_is_listened_to_once(lib, tmp_path, monkeypatch):
+    _, wav, lines = lib
+    out = tmp_path / "Movie Twelve (2012).mkv"
+    ff("-i", wav, "-c:a", "aac", "-metadata:s:a:0", "language=eng", out)
+    sub = write(tmp_path / "Movie Twelve (2012).en.srt", srt(subtitles(lines, 5, offset=3)))
+    monkeypatch.setattr(saved, "FOLDER", str(tmp_path / "speech"))
+    kept = lambda: os.listdir(tmp_path / "speech") if (tmp_path / "speech").exists() else []
+    first = check(str(out), [str(sub)])
+    assert first[0]["status"] == "needs_attention" and len(kept()) == 1
+    listen = media.read
+    monkeypatch.setattr(media, "read", None)
+    again = check(str(out), [str(sub)], quick=True)
+    assert again[0]["check_type"] == "full" and again[0]["status"] == "needs_attention"
+    assert again[1][0]["offset_s"] == pytest.approx(first[1][0]["offset_s"], abs=0.02)
+    write(sub, srt(subtitles(lines, 5)))
+    assert check(str(out), [str(sub)])[0]["status"] == "in_sync" and not kept()
+
+    monkeypatch.setattr(media, "read", listen)
+    write(sub, srt(subtitles(lines, 5, offset=3)))
+    check(str(out), [str(sub)])
+    audio = media.pick_audio(media.probe(out)["streams"])
+    f = tmp_path / "speech" / kept()[0]
+    data = f.read_bytes()
+    for bad in (b"", b"junk", data[:-40], b"[[9, 1, 1, 1], 5]\n" + data.split(b"\n", 1)[1]):
+        f.write_bytes(bad)
+        assert saved.load(str(out), audio) is None
+    f.write_bytes(data)
+    assert saved.load(str(out), audio) is not None
+    os.utime(out, (1, 1))                                             # the video was replaced
+    assert saved.load(str(out), audio) is None
+    monkeypatch.setattr(saved, "FOLDER", str(sub))                    # nothing can be saved there
+    assert check(str(out), [str(sub)])[0]["status"] == "needs_attention"
+
+
+def test_saved_speech_has_a_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(saved, "FOLDER", str(tmp_path / "speech"))
+    monkeypatch.setattr(saved, "LIMIT", 2500)
+    noise = np.random.default_rng(1).random(1999)
+    for n in range(4):
+        write(tmp_path / str(n), "")
+        saved.save(str(tmp_path / str(n)), dict(index=0), noise)
+        if (tmp_path / "speech").exists():
+            os.utime(saved._file(str(tmp_path / str(n))), (n + 1, n + 1))
+    have = [saved.load(str(tmp_path / str(n)), dict(index=0)) is not None for n in range(4)]
+    assert not have[0] and have[3]
+    assert np.abs(saved.load(str(tmp_path / "3"), dict(index=0)) - noise).max() <= 0.51 / saved.LEVELS
 
 
 def test_quick_is_full_when_subtitles_are_inside(lib):
