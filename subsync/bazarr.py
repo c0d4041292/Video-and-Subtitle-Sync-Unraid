@@ -27,6 +27,10 @@ class KeyRefused(BazarrError):
     pass
 
 
+class VideoError(BazarrError):
+    """Bazarr works, but cannot do this for this one video."""
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k):          # the key must not follow a redirect to somewhere else
         return None
@@ -63,6 +67,10 @@ class Bazarr:
         except urllib.error.HTTPError as e:
             if e.code == 401:
                 raise KeyRefused("Bazarr did not accept the API key.")
+            said = e.read(300).decode("utf-8", "replace") if method != "GET" else ""
+            # Bazarr answers 404 or this 500 if it is about the video. A GET that fails is about Bazarr or its address.
+            if method != "GET" and (e.code == 404 or "file not found. Path mapping" in said):
+                raise VideoError("Bazarr could not find this video's file. Check in Bazarr that the file is still listed there.")
             raise BazarrError(f"Bazarr answered with an error (code {e.code}).")
         except (OSError, ValueError, http.client.HTTPException):
             raise BazarrError("Bazarr could not be reached.")
@@ -86,10 +94,18 @@ class Bazarr:
         for look in ((self._movies, self._episodes) if kind == "movie" else (self._episodes, self._movies)):
             hits = look(end)
             if len(hits) > 1:
-                raise BazarrError("Bazarr has more than one video with this name.")
+                raise VideoError(f"Bazarr lists this video more than once. Look for a duplicate in {_manager(kind)}.")
             if hits:
                 return hits[0]
-        raise BazarrError("Bazarr does not have this video in its list.")
+        name, folder = _manager(kind), os.path.dirname(end)
+        others = [os.path.basename(m["path"]) for m in self.call("GET", "movies")["data"]
+                  if m["path"] and os.path.dirname(m["path"]).endswith(folder)] if kind == "movie" and folder != "/" else []
+        if others:
+            raise VideoError(f'Bazarr lists another file for this movie: "{others[0]}". It only works on the file that {name} '
+                             f'uses. If that should be this one, change it in {name}, then run "Sync with {name}" in '
+                             "Bazarr under System > Tasks.")
+        raise VideoError(f"Bazarr does not have this video in its list, which it gets from {name}. Check that {name} has "
+                         f'this file, then run "Sync with {name}" in Bazarr under System > Tasks.')
 
     def _movies(self, end):
         return [dict(kind="movies", ids={"radarrid": m["radarrId"]}, title=m["title"], profile=m["profileId"])
@@ -182,6 +198,10 @@ class Bazarr:
                 return said
             pause(2)
         raise BazarrError("Bazarr took too long to search.")
+
+
+def _manager(kind):
+    return "Radarr" if kind == "movie" else "Sonarr"
 
 
 def _flags(sub):

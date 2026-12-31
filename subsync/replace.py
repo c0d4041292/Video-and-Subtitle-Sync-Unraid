@@ -14,7 +14,7 @@ import time
 from datetime import datetime, timedelta
 
 from . import bazarr, config, media, saved
-from .bazarr import BazarrError
+from .bazarr import BazarrError, VideoError
 from .check import _ext_tags, complete, externals, judge, stamp
 from .retime import retime
 from .store import now
@@ -22,6 +22,7 @@ from .store import now
 log = logging.getLogger("subsync")
 TRIES = 3                     # subtitles to try per search; the settings page mentions this
 MAX_AUTO = 1000               # automatic searches a day
+AGAIN_DAYS = 7                # until a video that Bazarr could not work on is tried by itself again
 AUTO_RETRIES = 3              # for a video whose automatic search ran into trouble
 AUTO_GAP_S = 10 * 60          # between automatic searches, or less if there would be no time for all of them
 AUTO_PAUSE_S, MAX_PAUSE_S = 15 * 60, 12 * 3600    # after trouble with Bazarr or its sites; doubles each time in a row
@@ -119,6 +120,9 @@ class Replacer:
             return False
         # A sync that did not work says nothing about searching: the search before it may have been cut short.
         before = [b for b in before if (b["action"], b["result"]) != ("sync", "no_fix")]
+        # What kept Bazarr from working on a video may have been put right since.
+        old = now(timedelta(days=-AGAIN_DAYS))
+        before = [b for b in before if b["result"] != "failed" or (b["finished_at"] or "") > old]
         if any(b["seen"] is None and b["sub_path"] == r["sub_path"] for b in before):
             return False
         if not before:
@@ -140,14 +144,15 @@ class Replacer:
             result, message = "failed", f"{e} Nothing was changed."
         except Exception as e:
             why = str(e) if isinstance(e, BazarrError) else "Something went wrong."
+            bazarr_trouble = isinstance(e, BazarrError) and not isinstance(e, VideoError)
             if not isinstance(e, BazarrError):
                 log.exception("Trouble with %s", r["sub_path"])
             if self.store.undo(r["id"]):
                 self.store.update_replacement(r["id"], state="restoring")
-                if isinstance(e, BazarrError):
+                if bazarr_trouble:
                     self.trouble()
                 return self.put_back(r, why)
-            result, message, again = "failed", f"{why} Nothing was changed.", isinstance(e, BazarrError)
+            result, message, again = "failed", f"{why} Nothing was changed.", bazarr_trouble
         if again or attempt.throttled:            # nobody could look properly, so it may be searched for again later
             self.trouble()
             attempt.seen = []
@@ -228,7 +233,8 @@ class Attempt:
             raise Refused("Only English .srt files next to the video can be changed.")
         item = client.find(os.path.relpath(self.path, root), self.store.kind(self.path))
         if not item["profile"]:
-            raise Refused("This video has no languages profile in Bazarr, so Bazarr cannot work on its subtitles.")
+            raise Refused("This video has no languages profile in Bazarr, so Bazarr cannot work on its subtitles. "
+                          "Choose one for it in Bazarr.")
         sub = client.entry(item, os.path.basename(self.old))
         if not sub:
             raise Refused("Bazarr does not know this subtitle file. Its Scan Disk button may help.")

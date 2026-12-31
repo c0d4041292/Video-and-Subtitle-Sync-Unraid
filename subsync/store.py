@@ -281,7 +281,8 @@ class Store:
         """Subtitles that an automatic search could help, with the earlier work on each video. Longest waiting first."""
         with self.lock:
             done = {}
-            for r in self.db.execute("SELECT path, sub_path, state, seen, action, result, auto FROM replacements"):
+            for r in self.db.execute("SELECT path, sub_path, state, seen, action, result, auto, finished_at "
+                                     "FROM replacements"):
                 done.setdefault(r["path"], []).append(r)
             return [(r, done.get(r["path"], [])) for r in self.db.execute(
                 "SELECT f.path, f.subs_signature, s.sub_path FROM subtitles s JOIN files f ON f.id=s.file_id "
