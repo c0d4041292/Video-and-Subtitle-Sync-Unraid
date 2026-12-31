@@ -40,6 +40,10 @@ speech, and saves the file only if the result is in sync. Lines from a scene tha
 **Delete SRT** appears when a sync did not work. Bazarr also rejects its last download, so that it does not come straight
 back. It may download a different one, which is then checked.
 
+A search asks Bazarr first, and the video is listened to only if there is something to compare. What was heard is kept
+for videos that need work, so a later search or sync need not listen again unless the video file changes. That takes
+about 30 KB per movie in the data folder, and never more than 200 MB in all.
+
 Bazarr's own rules still apply. With a high minimum score it will often find nothing else.
 
 ## Update, or change a setting
