@@ -9,6 +9,9 @@ from . import config, media, saved
 from .align import STEP, align, quick_spans
 
 
+LOOSE_LIMIT_S = 1.0       # lines of live captions differ by more than the usual limit among themselves
+
+
 def externals(path, only_video):
     """Separate subtitle files that belong to this movie."""
     folder, stem = os.path.dirname(path), os.path.splitext(os.path.basename(path))[0]
@@ -108,9 +111,10 @@ def judge(speech, cues, row, spans=None, tell=None):
                confidence=round(r.confidence, 2), confidence_level=level)
     if level == "low":
         return _unmatched(speech, cues, row, spans)
-    if abs(r.max_offset_s) <= config.THRESHOLD_S and r.gap:
+    limit = max(config.THRESHOLD_S, LOOSE_LIMIT_S) if r.loose else config.THRESHOLD_S
+    if abs(r.max_offset_s) <= limit and r.gap:
         return dict(row, reason="unclear", message="Part of this is in sync, but a long stretch did not match clearly.")
-    if abs(r.max_offset_s) <= config.THRESHOLD_S:
+    if abs(r.max_offset_s) <= limit:
         return dict(row, status="in_sync", message="In sync, but loosely, like live captions. Single lines can be a second or two "
                     "off." if r.loose else None)
     row["status"] = "needs_attention"

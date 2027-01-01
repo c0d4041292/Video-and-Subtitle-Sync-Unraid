@@ -131,8 +131,7 @@ Movies are under `/movies` in the container, and each TV folder is under `/tv/<i
 subtitles are late.
 
 ## Limits
-- Not yet tested on real movies or episodes, only on generated speech.
-- Forced and very short tracks have too few lines to compare. Songs and [sound descriptions] are ignored.
+- Forced, commentary and very short tracks are not compared with the speech. Songs and [sound descriptions] are ignored.
 - It searches up to 2 minutes either way, plus the common frame rate mix-ups.
 - A sudden change in the first or last few minutes can be missed.
 - Files changed in the last 10 minutes wait for the next scan. Trailers and extras are skipped.

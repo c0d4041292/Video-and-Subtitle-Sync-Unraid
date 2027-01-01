@@ -16,7 +16,7 @@ sys.path[:0] = [os.path.dirname(__file__), os.path.dirname(os.path.dirname(__fil
 from make_samples import movie, srt, subtitles
 from subsync import config, media, mkv, saved, store
 from subsync import __main__ as app
-from subsync.align import STEP, Result, _loose, align, cue_signal
+from subsync.align import STEP, Result, _loose, _starts, align, cue_signal
 from subsync.check import _doubtful, _embedded_rows, _ext_tags, check, externals, judge, summary
 from subsync.names import describe
 from subsync.store import SCHEMA, Store
@@ -648,6 +648,24 @@ def test_live_captions(monkeypatch):
         monkeypatch.setattr("subsync.check.align", lambda *a, **k: Result(late, 0, late, 0.3, "steady", [], loose=True))
         r = judge(speech, shown, dict(forced=0))
         assert (r["status"], r["reason"]) == want and "loosely, like live captions" in r["message"]
+
+
+def test_lines_without_a_gap():
+    """Captions that stay until the next line leave nothing but their starts to compare."""
+    def show(seed):
+        rng = np.random.default_rng(seed)
+        starts = 5 + np.cumsum(rng.uniform(1.2, 4.5, 800))
+        starts = starts[starts < 2380]
+        ends = np.append(starts[1:], starts[-1] + 2)
+        said = [(a, b - rng.uniform(0.1, 0.5)) for a, b in zip(starts, ends)]
+        return cue_signal(said, int(2400 / STEP)), list(zip(starts, ends))
+    speech, lines = show(1)
+    moved = lambda by, since=0: [(a + by * (a >= since), b + by * (a >= since)) for a, b in lines]
+    found = lambda cues: _starts(speech, cues, 120, 0.0)
+    assert abs(found(lines).offset_s) < 0.3 and not found(lines).gap
+    assert abs(found(moved(7)).offset_s - 7) < 0.3
+    assert found(show(2)[1]) is None
+    assert found(moved(7, 1200)) is None and found(moved(7, 1980)).gap       # half of it is off, or the end
 
 
 def test_one_stretch_far_off_is_chance():
