@@ -93,7 +93,8 @@ class Bazarr:
         end = "/" + rel
         for look in ((self._movies, self._episodes) if kind == "movie" else (self._episodes, self._movies)):
             hits = look(end)
-            if len(hits) > 1:
+            # One file can hold several episodes, and Bazarr then lists it under each of them. The first one will do.
+            if len(hits) > 1 and len({h["ids"].get("seriesid") for h in hits} - {None}) != 1:
                 raise VideoError(f"Bazarr lists this video more than once. Look for a duplicate in {_manager(kind)}.")
             if hits:
                 return hits[0]
@@ -116,10 +117,10 @@ class Bazarr:
         for s in self.call("GET", "series")["data"]:
             if os.path.basename((s["path"] or "").rstrip("/")) == show:
                 out += [dict(kind="episodes", ids={"seriesid": s["sonarrSeriesId"], "episodeid": e["sonarrEpisodeId"]},
-                             title=s["title"], profile=s["profileId"])
+                             title=s["title"], profile=s["profileId"], place=(e.get("season") or 0, e.get("episode") or 0))
                         for e in self.call("GET", "episodes", [("seriesid[]", s["sonarrSeriesId"])])["data"]
                         if (e["path"] or "").endswith(end)]
-        return out
+        return sorted(out, key=lambda x: x["place"])
 
     def entry(self, item, name):
         """Bazarr's current record of the subtitle file with this name, next to the video."""

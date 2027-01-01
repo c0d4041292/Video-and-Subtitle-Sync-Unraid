@@ -33,6 +33,18 @@ def probe(path):
     return json.loads(p.stdout)
 
 
+def picture_after(path, t):
+    """Whether the video track still has pictures after this time. Also true if that cannot be found out."""
+    try:
+        p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "V:0", "-read_intervals", f"{t:.0f}%+30", "-of", "csv=p=0",
+                            "-show_entries", "packet=pts_time", path], capture_output=True, text=True, errors="replace", timeout=300)
+    except subprocess.TimeoutExpired:
+        return True
+    times = re.findall(r"^-?\d+(?:\.\d+)?", p.stdout, re.M)
+    # Past the end, a file gives its last pictures instead, or nothing at all.
+    return bool(p.returncode) or any(float(x) > t for x in times)
+
+
 def runtime(path):
     """The length in seconds, reading as little as possible. 0 if the file does not say."""
     try:

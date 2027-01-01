@@ -16,7 +16,7 @@ sys.path[:0] = [os.path.dirname(__file__), os.path.dirname(os.path.dirname(__fil
 from make_samples import movie, srt, subtitles
 from subsync import config, media, mkv, saved, store
 from subsync import __main__ as app
-from subsync.align import STEP, align, cue_signal
+from subsync.align import STEP, Result, _loose, align, cue_signal
 from subsync.check import _ext_tags, check, externals, judge, summary
 from subsync.names import describe
 from subsync.store import SCHEMA, Store
@@ -71,6 +71,29 @@ def test_many_subtitles_one_movie(lib):
     assert cut["reason"] == "jump" and abs(cut["max_offset_s"] + 6) < 0.3 and abs(cut["jump_at_s"] - 1300) < 200
     assert "start in sync" in cut["message"] and "seconds early" in cut["message"] and len(rows) == 5
     assert cols["status"] == "needs_attention" and cols["english_subtitles"] == 4 and "4 English subtitles" in cols["message"]
+
+
+def test_wrong_length_in_the_file(lib):
+    """One late line in another subtitle track makes a file claim to be much longer than its sound and pictures."""
+    d, wav, lines = lib
+    late = write(d / "late.srt", "1\n01:44:58,000 --> 01:45:00,000\nJunk\n")
+    out = d / "Long (2004).mkv"
+    ff("-f", "lavfi", "-i", "color=s=64x36:r=2:d=2700", "-i", wav, "-i", late, "-map", 0, "-map", 1, "-map", 2, "-c:v", "libx264",
+       "-preset", "ultrafast", "-c:a", "ac3", "-c:s", "srt", "-metadata:s:a:0", "language=eng", "-metadata:s:s:0", "language=ger", out)
+    assert float(media.probe(str(out))["format"]["duration"]) > 6200
+    sub = write(d / "Long (2004).en.srt", srt(subtitles(lines, 4)))
+    for quick in (True, False):
+        cols, rows = check(str(out), [str(sub)], quick=quick)
+        assert cols["status"] == "in_sync" and abs(cols["duration_s"] - 2700) < 2
+    write(sub, srt(subtitles(lines, 4) + [(t, t + 2) for t in range(2800, 6000, 20)]))
+    cols, rows = check(str(out), [str(sub)])
+    assert cols["reason"] == "read_error" and "cut short" in cols["message"] and not rows
+    short = d / "s.wav"
+    ff("-i", wav, "-t", 1200, short)
+    ff("-f", "lavfi", "-i", "color=s=64x36:r=2:d=2700", "-i", short, "-map", 0, "-map", 1, "-c:v", "libx264", "-preset", "ultrafast",
+       "-c:a", "ac3", "-metadata:s:a:0", "language=eng", out)
+    cols, rows = check(str(out), [str(sub)])
+    assert cols["reason"] == "read_error" and "audio stops" in cols["message"]
 
 
 def test_delayed_audio_track(lib):
@@ -299,6 +322,8 @@ def test_show_called_extras_is_kept(tmp_path, monkeypatch):
     ("/tv/TVShows", "Show (2010)/Season 01/Show (2010) - S01E02 - Pilot.mkv", ("episode", "Show (2010)", 1, 2, None, "Show (2010) S01E02")),
     ("/tv/TVShows", "Show/Season 1/Show - S01E01-E02 - A 720p.mkv", ("episode", "Show", 1, 1, 2, "Show S01E01-E02")),
     ("/tv/TVShows", "Show/s/show.s01e01e02.720p.mkv", ("episode", "Show", 1, 1, 2, "Show S01E01-E02")),
+    ("/tv/TVShows", "Show/s/Show - S01E01-02 - A.mkv", ("episode", "Show", 1, 1, 2, "Show S01E01-E02")),
+    ("/tv/TVShows", "Show/s/Show - S08E05 - 11 Chefs Compete.mkv", ("episode", "Show", 8, 5, None, "Show S08E05")),
     ("/tv/TVShows", "Show/s/Show S01E03-1080p.mkv", ("episode", "Show", 1, 3, None, "Show S01E03")),
     ("/tv/TVShows", "Show/Specials/Show - S00E05.mkv", ("episode", "Show", 0, 5, None, "Show S00E05")),
     ("/tv/TVShows", "Show/Show 3x07.mkv", ("episode", "Show", 3, 7, None, "Show S03E07")),
@@ -592,6 +617,36 @@ def test_subtitles_of_something_else():
     assert summary([late, r])["reason"] == "no_match"                # the worse of the two
     r = judge(np.zeros(len(speech), np.float32), other[:200], dict(forced=0))
     assert r["reason"] == "unclear" and "Hardly any speech" in r["message"]
+
+
+def live_captions(seed=8, seconds=3000, wander=1.8):
+    """A talk show with live captions: they often stay on screen until the next one, and their delay keeps changing."""
+    rng = np.random.default_rng(seed)
+    spoken, shown, t, late, filled = [], [], 5.0, 0.0, False
+    while t < seconds - 20:
+        if rng.random() < 0.2:
+            late = rng.uniform(-wander, wander)
+        if rng.random() < 0.08:
+            filled = not filled
+        d, pause = rng.uniform(2, 8), rng.exponential(0.8) + 0.2
+        spoken.append((t, t + d))
+        shown.append((t + late + rng.normal(0, 0.5), t + d + late + (pause + 3 if filled else rng.normal(0, 0.5))))
+        t += d + pause
+    return cue_signal(spoken, int(seconds / STEP)), media.clean(shown)
+
+
+def test_live_captions(monkeypatch):
+    """The parts may disagree by a second or two, but other captions, or ones that change halfway, do not pass."""
+    speech, shown = live_captions()
+    for by in (0, 9):
+        r = _loose(speech, [(a + by, b + by) for a, b in shown], 120, 0)
+        assert r.loose and not r.gap and abs(r.offset_s - by) < 0.6
+    assert _loose(speech, live_captions(9)[1], 120, 0) is None
+    assert _loose(speech, [(a + 15 * (a > 1500), b + 15 * (a > 1500)) for a, b in shown], 120, 0) is None
+    for late, want in ((0.2, ("in_sync", None)), (1.5, ("needs_attention", "offset"))):
+        monkeypatch.setattr("subsync.check.align", lambda *a, **k: Result(late, 0, late, 0.3, "steady", [], loose=True))
+        r = judge(speech, shown, dict(forced=0))
+        assert (r["status"], r["reason"]) == want and "loosely, like live captions" in r["message"]
 
 
 def test_several_jumps():

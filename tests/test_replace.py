@@ -587,6 +587,22 @@ def test_failure_about_one_video_is_skipped_without_a_pause(film, monkeypatch, c
     assert film.store.replacement("waiting") is not None               # it may have been put right after a week
 
 
+def test_one_file_with_two_episodes():
+    """Bazarr lists such a file once for each episode. Two shows with the same file name are still a duplicate."""
+    client, shows = bazarr.Bazarr("", ""), [1]
+
+    def call(method, path, params=()):
+        if path == "series":
+            return {"data": [dict(sonarrSeriesId=i, path="/elsewhere/Show", title="Show", profileId=1) for i in shows]}
+        name = "/elsewhere/Show/Season 1/Show - S01E03-E04.mkv"
+        return {"data": [dict(sonarrEpisodeId=i, season=1, episode=i, path=name) for i in (4, 3)]}
+    client.call = call
+    assert client.find("Show/Season 1/Show - S01E03-E04.mkv", "episode")["ids"] == {"seriesid": 1, "episodeid": 3}
+    shows.append(2)
+    with pytest.raises(bazarr.VideoError, match="more than once"):
+        client.find("Show/Season 1/Show - S01E03-E04.mkv", "episode")
+
+
 def test_throttled_sites_pause_searches_even_if_the_sync_works(film, monkeypatch):
     film.start([])
     for way in ("reject", "search"):

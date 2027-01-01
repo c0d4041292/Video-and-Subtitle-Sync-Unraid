@@ -1,4 +1,4 @@
-"""Collect timing data for the videos that could not be checked, to improve the checker.
+"""Collect timing data for videos that could not be checked or whose subtitles match nothing, to improve the checker.
 
 Media is only read. The one file written is diagnose.zip in the data folder. It holds file names, track details, when
 speech was heard and when subtitles were shown. It holds no subtitle text, sound or picture.
@@ -6,7 +6,9 @@ speech was heard and when subtitles were shown. It holds no subtitle text, sound
 import io
 import json
 import os
+import re
 import sqlite3
+import subprocess
 import tempfile
 import time
 import zipfile
@@ -16,11 +18,30 @@ import numpy as np
 from subsync import config, media, saved
 from subsync.check import externals
 
-LIMIT = 30                                          # videos to listen to, in case there are very many
+LIMIT = 30                                          # videos to look at, as there can be very many
+EACH = 3                                            # from one show with one kind of subtitle
 db = sqlite3.connect(f"file:{config.CONFIG_DIR}/results.db?mode=ro", uri=True, timeout=30)
 db.row_factory = sqlite3.Row
-rows = db.execute("SELECT * FROM files WHERE status='could_not_check' ORDER BY reason!='unclear', reason, path").fetchall()
-stored = {r["id"]: [dict(s) for s in db.execute("SELECT * FROM subtitles WHERE file_id=?", (r["id"],))] for r in rows}
+
+
+def chosen():
+    """A few videos of every kind of trouble: unreadable or unclear ones first, then the shows with the most subtitles that
+    match nothing."""
+    groups = {}
+    for r in db.execute("SELECT * FROM files WHERE status='could_not_check' AND reason IN ('unclear', 'read_error') OR "
+                        "status='needs_attention' AND reason='no_match' ORDER BY path"):
+        subs = [dict(s) for s in db.execute("SELECT * FROM subtitles WHERE file_id=?", (r["id"],))]
+        source = next((s["source"] for s in subs if s["reason"] == "no_match"), None)
+        groups.setdefault((r["reason"] == "no_match", r["series"] or "a movie", source), []).append((r, subs))
+    out = []
+    for _, found in sorted(groups.items(), key=lambda g: (g[0][0], -len(g[1]))):
+        step = max(1, len(found) // EACH)           # spread over the seasons
+        out += found[::step][:EACH]
+    return out[:LIMIT]
+
+
+picked = chosen()
+rows, stored = [r for r, _ in picked], {r["id"]: subs for r, subs in picked}
 db.close()
 target = os.path.join(config.CONFIG_DIR, "diagnose.zip")
 
@@ -30,6 +51,32 @@ def tags(s):
     return dict(index=s["index"], codec=s.get("codec_name"), channels=s.get("channels"), layout=s.get("channel_layout"),
                 language=t.get("language"), title=t.get("title"), start=s.get("start_time"),
                 flags=[k for k, v in s.get("disposition", {}).items() if v])
+
+
+def last_pictures(path, duration):
+    """The time of the last pictures found when looking at a few places in the file. Shows whether its length is right."""
+    out = {}
+    for part in (0.3, 0.5, 0.7, 0.9, 0.98):
+        p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "V:0", "-read_intervals", f"{part * duration:.0f}%+2",
+                            "-of", "csv=p=0", "-show_entries", "packet=pts_time", path], capture_output=True, text=True,
+                           errors="replace", timeout=300)
+        out[part] = [p.returncode, (p.stdout.split() or [None])[-1], p.stderr[-200:]]
+    return out
+
+
+def raw_times(path):
+    """Start of every line in the order of the file, before any cleaning up."""
+    return [media._sec(m.groups()[:4]) for m in media._ARROW.finditer(media.load_text(path))]
+
+
+def season(path, arrays):
+    """Line times of the other episodes in this folder, to see whether subtitles belong to another episode."""
+    folder, out = os.path.dirname(path), {}
+    for f in sorted(os.listdir(folder)):
+        if f.lower().endswith(".srt") and len(out) < 40:
+            out[f] = f"season{len(out)}"
+            arrays[out[f]] = np.array(media.read_external(os.path.join(folder, f)), np.float32)
+    return out
 
 
 def listen(path, info, arrays):
@@ -49,17 +96,21 @@ def listen(path, info, arrays):
         with tempfile.TemporaryDirectory() as tmp:
             speech, more = media.read(path, left, audio, tmp)
         cues.update({f"inside {k}": v or [] for k, v in more.items()})
-    folder = os.path.dirname(path)
+    folder, files = os.path.dirname(path), {}
     alone = sum(os.path.splitext(f)[1].lower() in (".mkv", ".mp4", ".avi", ".m4v") for f in os.listdir(folder)) == 1
     for p in externals(path, alone):
         cues[f"beside {os.path.basename(p)}"] = media.read_external(p)
+        if p.lower().endswith(".srt"):
+            st, raw = os.stat(p), raw_times(p)
+            files[os.path.basename(p)] = dict(size=st.st_size, mtime=st.st_mtime, lines=len(raw), array=f"raw{len(files)}")
+            arrays[f"raw{len(files) - 1}"] = np.array(raw, np.float32)
     arrays["speech"] = np.round(speech * 255).astype(np.uint8)
     arrays.update({f"cues{i}": np.array(c, np.float32) for i, c in enumerate(cues.values())})
-    return dict(listened_to=audio["index"], cues={k: len(c) for k, c in cues.items()})
+    return dict(listened_to=audio["index"], cues={k: len(c) for k, c in cues.items()}, files=files,
+                heard_s=len(speech) * media.STEP, season=season(path, arrays) if re.search(r"(?i)s\d+e\d+", path) else {})
 
 
 with zipfile.ZipFile(target + ".part", "w", zipfile.ZIP_DEFLATED) as z:
-    heard = 0
     for n, r in enumerate(rows):
         t0, arrays, meta = time.time(), {}, dict(dict(r), subtitles=stored[r["id"]])
         print(f"[{n + 1}/{len(rows)}] {r['title']}: {r['reason']}", end="", flush=True)
@@ -67,11 +118,13 @@ with zipfile.ZipFile(target + ".part", "w", zipfile.ZIP_DEFLATED) as z:
             info = media.probe(r["path"])
             found = {k: [tags(s) for s in info["streams"] if s.get("codec_type") == k] for k in ("audio", "subtitle")}
             meta.update(format=info["format"], **found)
+            if r["reason"] == "read_error":
+                meta["video"] = [dict(codec=s.get("codec_name"), tags=s.get("tags")) for s in info["streams"] if s.get("codec_type") == "video"]
+                meta["tracks"] = [dict(index=s["index"], tags=s.get("tags")) for s in info["streams"]]
+                meta["pictures"] = last_pictures(r["path"], float(info["format"].get("duration") or 0))
             print(". Audio:", ", ".join(f"{a['language'] or 'no language'}{' (' + a['title'] + ')' if a['title'] else ''}"
                                         for a in found["audio"]) or "none", flush=True)
-            if r["reason"] in ("unclear", "read_error") and heard < LIMIT:
-                heard += 1
-                meta.update(listen(r["path"], info, arrays))
+            meta.update(listen(r["path"], info, arrays))
         except Exception as e:
             meta["error"] = repr(e)[:300]
             print("    failed:", repr(e)[:200], flush=True)

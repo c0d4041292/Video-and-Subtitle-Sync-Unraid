@@ -2,7 +2,8 @@
 import os
 import re
 
-_SXE = re.compile(r"(?<![a-z0-9])s(\d{1,4})[ ._-]*e(\d{1,4})(?:[ ._]*(?:-[ ._]*e?|e)(\d{1,4})(?![0-9a-z]))?", re.I)
+_SXE = re.compile(r"(?<![a-z0-9])s(\d{1,4})[ ._-]*e(\d{1,4})(?:(?:[ ._]*-?[ ._]*e|-)(\d{1,4})(?![0-9a-z]))?", re.I)
+# The second number needs an "e" or a bare "-": in "S08E05 - 11 Chefs Compete" it belongs to the title.
 _X = re.compile(r"(?<![a-z0-9])(\d{1,2})x(\d{2,3})(?![0-9])", re.I)
 _ABS = re.compile(r"(?:\s-\s|[ _]#|\bepisode\s|\bep\.?\s?)(\d{1,4})(?:v\d)?(?=$|[\s._\[(-])", re.I)
 
