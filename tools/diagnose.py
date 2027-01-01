@@ -1,4 +1,4 @@
-"""Collect timing data for videos that could not be checked or whose subtitles match nothing, to improve the checker.
+"""Collect timing data for videos that could not be checked or whose subtitles seem out of sync, to improve the checker.
 
 Media is only read. The one file written is diagnose.zip in the data folder. It holds file names, track details, when
 speech was heard and when subtitles were shown. It holds no subtitle text, sound or picture.
@@ -25,18 +25,26 @@ db.row_factory = sqlite3.Row
 
 
 def chosen():
-    """A few videos of every kind of trouble: unreadable or unclear ones first, then the shows with the most subtitles that
-    match nothing."""
+    """A few videos of every kind of trouble. Subtitles inside a video usually belong to it, so those that match nothing go
+    first, then big or changing offsets. Separate files are left out: theirs proved to be real."""
     groups = {}
     for r in db.execute("SELECT * FROM files WHERE status='could_not_check' AND reason IN ('unclear', 'read_error') OR "
-                        "status='needs_attention' AND reason='no_match' ORDER BY path"):
+                        "status='needs_attention' AND reason IN ('no_match', 'jump', 'drift', 'offset') ORDER BY path"):
         subs = [dict(s) for s in db.execute("SELECT * FROM subtitles WHERE file_id=?", (r["id"],))]
-        source = next((s["source"] for s in subs if s["reason"] == "no_match"), None)
-        groups.setdefault((r["reason"] == "no_match", r["series"] or "a movie", source), []).append((r, subs))
+        bad = [s for s in subs if s["status"] == "needs_attention" and not s["forced"]
+               and not re.search(r"(?i)forced|commentary", s["title"] or "")]
+        if r["status"] == "needs_attention":
+            bad = [s for s in bad if s["source"] == "embedded" and (
+                s["reason"] in ("no_match", "jump") or abs(s["max_offset_s"] or 0) > 2)]
+            if not bad:
+                continue
+        kind = 2 if r["status"] != "needs_attention" else 0 if bad[0]["reason"] == "no_match" else 1
+        groups.setdefault((kind, r["series"] or "a movie"), []).append((r, subs))
     out = []
-    for _, found in sorted(groups.items(), key=lambda g: (g[0][0], -len(g[1]))):
-        step = max(1, len(found) // EACH)           # spread over the seasons
-        out += found[::step][:EACH]
+    for (kind, _), found in sorted(groups.items(), key=lambda g: (g[0][0], -len(g[1]))):
+        most = EACH if kind == 0 else EACH - 1
+        step = max(1, len(found) // most)           # spread over the seasons
+        out += found[::step][:most]
     return out[:LIMIT]
 
 

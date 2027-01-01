@@ -23,6 +23,10 @@ WHOLE_Z, WHOLE_MARGIN = 6.5, 1.7    # for the film as one piece; subtitles of ot
 # Live captions wander by a second or two around the right time, and fill the screen for minutes, which leaves little to compare.
 LOOSE_S, LOOSE_Z, LOOSE_WINDOWS, LOOSE_SHARE = 2.0, 3.0, 6, 0.5      # subtitles of other videos reached a share of 0.28
 CONTRAST = 0.04               # least speech with pauses, times lines with gaps, to compare; about 0.16 in an ordinary film
+# Lines start at pauses in the speech. That still shows where subtitles hardly leave the screen. Of 5,000 wrong pairings none had
+# more than 3 of 6 parts at the same offset, away from the edge of the search.
+STARTS, STARTS_AGREE, STARTS_Z, STARTS_SURE, STARTS_LATE = 6, 4, 5.0, 8.0, 0.5     # without clear pauses, speech is strongest this long after a start
+AWAY_S, BACK_S = 30.0, 2.0    # no cut moves subtitles this far and then back to where they were, so that is a chance match
 PART_Z, HEARD_S = 5.5, 25.0          # a part disagrees with this score, or with this much speech and no match
 
 
@@ -174,6 +178,9 @@ def align(speech, cues, max_offset_s=120.0, bias_s=0.0, spans=None, tell=None):
     r = _align(speech, cues, max_offset_s, bias_s, RATIOS, spans, tell and (lambda x: tell(first * x)))
     if (r.confidence < 0.2 or r.gap) and spans is None and (whole := _whole(speech, cues, max_offset_s, bias_s)):
         return whole
+    if (r.confidence < 0.2 or r.gap) and spans is None and (starts := _starts(speech, cues, max_offset_s, bias_s)):
+        if r.confidence < 0.2 or not starts.gap:
+            return starts
     if r.confidence < 0.2 and spans is None and (loose := _loose(speech, cues, max_offset_s, bias_s)):
         return loose
     if r.confidence < 0.2 and spans is None:
@@ -218,6 +225,51 @@ def _loose(speech, cues, max_offset_s, bias_s):
         return None
     points = [(float(t), float(o), float(q)) for t, o, q in zip(centres[use], offs, z[use].max(1))]
     return Result(offset, 0.0, offset, 0.3, "steady", points, gap=gap, loose=True)
+
+
+def _smooth(x, width):
+    w = np.hanning(width + 2)[1:-1]
+    return np.convolve(x, w / w.sum(), "same")
+
+
+def _peak(r):
+    """Where a curve is highest, and by how much it stands out."""
+    r = r - np.median(r)
+    k = int(r.argmax())
+    return k, float(r[k] / max(1.4826 * np.median(np.abs(r)), 1e-9))
+
+
+def _starts(speech, cues, max_offset_s, bias_s):
+    """Compare where lines start with where people pause, for subtitles that follow each other without a gap. One offset that
+    most parts of the video find by themselves, or None."""
+    speech = np.asarray(speech, np.float32)
+    n, max_lag, slow = len(speech), int(max_offset_s / STEP), int(8 / STEP) | 1
+    at = np.zeros(n)
+    at[[i for a, _ in cues if 0 <= (i := int(a / STEP)) < n]] = 1
+    at = _smooth(at, 9)
+    at, sp = at - _smooth(at, slow), speech - _smooth(speech, slow)
+    edges = np.linspace(0, n, STARTS + 1).astype(int)
+    size = 1 << int(np.ceil(np.log2(np.diff(edges).max() + 2 * max_lag)))
+    curves = []
+    for a, b in zip(edges, edges[1:]):
+        r = np.fft.irfft(np.conj(np.fft.rfft(sp[a:b], size)) * np.fft.rfft(at[a:b], size), size)
+        curves.append(np.r_[r[-max_lag:], r[:max_lag + 1]])
+    found = None
+    for sign, late in ((-1, 0.0), (1, STARTS_LATE)):      # pauses first: they say it more exactly
+        best, z = _peak(sign * sum(curves))
+        tops, sure = np.array([_peak(sign * c) for c in curves]).T
+        fits = np.abs(tops - best) * STEP <= 1
+        other = tops[~fits]
+        offset = (best - max_lag) * STEP + late - bias_s
+        need = 2 if abs(offset) <= LOOSE_S else STARTS_AGREE     # in place already: a match there is rarely chance
+        if z < STARTS_Z or fits.sum() < need or abs(best - max_lag) > 0.95 * max_lag or \
+                any(abs(x - y) * STEP <= 1 for i, x in enumerate(other) for y in other[:i]):
+            continue
+        few = bool(fits.sum() < STARTS_AGREE)
+        gap = few or any(not x and not y for x, y in zip(fits, fits[1:])) or bool((sure[~fits] >= STARTS_SURE).any())
+        if found is None or fits.sum() > found[0]:
+            found = fits.sum(), Result(offset, 0.0, offset, 0.4, "steady", [(n * STEP / 2, offset, z)], gap=gap, loose=few or sign > 0)
+    return found and found[1]
 
 
 def _whole(speech, cues, max_offset_s, bias_s):
@@ -302,6 +354,8 @@ def _align(speech, cues, max_offset_s, bias_s, ratios, spans=None, tell=None):
     if not good.any():
         return Result(float(np.median(offs)), 0.0, float(np.median(offs)), 0.0, "steady", points, gap=gap)
 
+    if (away := _chance_matches(offs, good)) is not None:
+        good &= ~away
     t, o = centres[good], offs[good]
     typical = float(np.median(o))
     if len(t) < 3:
@@ -337,6 +391,21 @@ def _align(speech, cues, max_offset_s, bias_s, ratios, spans=None, tell=None):
     if abs(worst) > max_offset_s + (abs(1 / ratio - 1) + 0.01) * duration:
         confidence = 0.0                      # beyond anything that was searched for
     return Result(typical, float(drift), float(worst), confidence, kind, points, at, before, after, jumps, gap)
+
+
+def _chance_matches(offs, good):
+    """Windows that fit somewhere far off while all around them fits at one offset, or None. Three in a row that agree with
+    each other are no accident, and are left in."""
+    away = good & (np.abs(offs - np.median(offs[good])) > AWAY_S)
+    near = np.flatnonzero(good & ~away)
+    if not away.any() or away.sum() >= 0.25 * good.sum() or len(near) < 4:
+        return None
+    first, last = np.flatnonzero(away)[[0, -1]]
+    if near[1] > first or near[-2] < last or abs(np.median(offs[near[:2]]) - np.median(offs[near[-2:]])) > BACK_S:
+        return None
+    if any(away[i:i + 3].all() and np.ptp(offs[i:i + 3]) < 1 for i in range(len(offs) - 2)):
+        return None
+    return away
 
 
 def _step(o):
