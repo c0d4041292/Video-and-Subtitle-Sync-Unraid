@@ -217,8 +217,8 @@ def read_replacements(db):
         f"f.title, {series} AS series FROM replacements r LEFT JOIN files f ON f.path = r.path WHERE r.state != 'done' "
         "OR r.finished_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day') ORDER BY r.id DESC")]
     if has_table(db, "auto_search"):
-        r = db.execute("SELECT waiting, next_at FROM auto_search").fetchone()
-        out["auto_search"] = dict(r) if r else None
+        r = db.execute("SELECT * FROM auto_search").fetchone()
+        out["auto_search"] = {"waiting": r["waiting"], "next_at": r["next_at"], "used": dict(r).get("used")} if r else None
     return out
 
 
@@ -259,29 +259,33 @@ def history_payload(query):
 FAILED_FIXES = ("failed", "no_fix", "kept")
 
 
-def read_failures(db):
-    """Everything for the troubleshooting file, from one moment."""
+def read_failures(db, since):
+    """Everything for the troubleshooting file, from one moment. since: leave out what was found before this time, or None."""
     results = read_results(db)
     col = added_columns(db)
-    files = {s: files_with(db, col, (s,)) for s in report.STATUS}
+    files = {s: files_with(db, col, (s,), "AND f.checked_at >= ?" if since else "", (since,) if since else ()) for s in report.STATUS}
     fixes, total = [], 0
     if has_table(db, "history"):
-        which = f"FROM history h LEFT JOIN files f ON f.path = h.path WHERE h.action != 'check' AND h.result IN ({','.join('?' * len(FAILED_FIXES))})"
-        total = db.execute("SELECT COUNT(*) " + which, FAILED_FIXES).fetchone()[0]
+        which = f"FROM history h LEFT JOIN files f ON f.path = h.path WHERE h.action != 'check' AND h.result IN ({','.join('?' * len(FAILED_FIXES))}) AND h.at >= ?"
+        values = (*FAILED_FIXES, since or "")
+        total = db.execute("SELECT COUNT(*) " + which, values).fetchone()[0]
         fixes = [dict(r) for r in db.execute(
             "SELECT h.at, h.action, h.auto, h.result, f.title, h.path, h.sub_path, h.message " + which
-            + " ORDER BY h.at DESC, h.id DESC LIMIT ?", (*FAILED_FIXES, report.MOST))]
+            + " ORDER BY h.at DESC, h.id DESC LIMIT ?", (*values, report.MOST))]
     return results, files, fixes, total
 
 
-def failures():
+def failures(only_new):
+    """The file's name, its text, and the time from which the next one goes on."""
     now = datetime.now(timezone.utc)
+    since = media.failures_at() if only_new else None
     try:
         with _read_lock:
-            found = load_live(read_failures)
+            found = load_live(lambda db: read_failures(db, since))
     except (ResultsError, sqlite3.Error, OSError):
         raise media.BrowseError(503, "The results could not be read just now. Try again in a moment.")
-    return f"subcheckarr-failures-{now:%Y-%m-%d}.txt", report.build(f"{now:%Y-%m-%d %H:%M} UTC", *found)
+    name = f"subcheckarr-new-failures-{now:%Y-%m-%d-%H%M}.txt" if only_new else f"subcheckarr-failures-{now:%Y-%m-%d}.txt"
+    return name, report.build(f"{now:%Y-%m-%d %H:%M} UTC", *found, since), f"{now:%Y-%m-%dT%H:%M:%SZ}"
 
 
 def read_subtitle(db, path, sub_path):
@@ -364,6 +368,7 @@ def results_payload(read, use_sample):
     if read is read_results:
         payload["settings"] = media.settings()
         payload["connections"] = {} if use_sample else media.connections()
+        payload["failures_at"] = None if use_sample else media.failures_at()
         payload["can_replace"] = not use_sample and media.can_replace()
     return payload
 
@@ -446,10 +451,14 @@ class Handler(BaseHTTPRequestHandler):
             self.reply_or_error(lambda: history_payload(query))
         elif url.path == "/api/failures":
             try:
-                name, text = failures()
+                name, text, at = failures(query.get("new") == "1")
             except media.BrowseError as e:
                 return self.reply(e.code, "text/plain; charset=utf-8", str(e).encode())
             self.reply(200, "text/plain; charset=utf-8", text.encode("utf-8", "replace"), name)
+            try:
+                media.failures_downloaded(at)     # after it was sent, so that a download that broke off does not count
+            except media.BrowseError as e:
+                print(f"The time of this download was not saved: {e}", flush=True)
         elif url.path == "/healthz":
             self.reply(200, "text/plain", b"ok")
         else:

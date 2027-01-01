@@ -150,6 +150,21 @@ def connections():
         return {}
 
 
+def failures_at():
+    """When the failures were last downloaded, or None."""
+    try:
+        with open(os.path.join(CONFIG_DIR, "failures-downloaded.json"), encoding="utf-8") as f:
+            at = json.load(f)["at"]
+        time.strptime(at, "%Y-%m-%dT%H:%M:%SZ")
+        return at
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def failures_downloaded(at):
+    save(os.path.join(CONFIG_DIR, "failures-downloaded.json"), {"at": at})
+
+
 def waiting():
     return [d["path"] for d in left("requests")]
 
@@ -158,7 +173,8 @@ def waiting():
 MAX_AT_ONCE = 4
 
 
-MAX_AUTO = 1000
+MAX_DOWNLOADS = 1000
+TRIES = 3                     # downloads that one search can use, as in the checker
 
 
 def whole(text, otherwise, least=1):
@@ -177,7 +193,7 @@ SETTINGS = {
     "scan_order": ("path", lambda v: v in SCAN_ORDERS),
     "fix_order": ("search_first", lambda v: v in ("search_first", "sync_first")),
     "find_missing": (False, lambda v: isinstance(v, bool)),
-    "auto_searches": (min(whole(os.environ.get("AUTO_SEARCHES"), 0, 0), MAX_AUTO), lambda v: type(v) is int and 0 <= v <= MAX_AUTO),
+    "daily_downloads": (min(TRIES * whole(os.environ.get("AUTO_SEARCHES"), 0, 0), MAX_DOWNLOADS), lambda v: type(v) is int and 0 <= v <= MAX_DOWNLOADS),
 }
 _settings_lock = threading.Lock()
 
@@ -188,7 +204,12 @@ def saved_settings():
             chosen = json.load(f)
     except (OSError, ValueError):
         chosen = None
-    return {k: v for k, v in chosen.items() if k in SETTINGS and SETTINGS[k][1](v)} if isinstance(chosen, dict) else {}
+    if not isinstance(chosen, dict):
+        return {}
+    searches = chosen.get("auto_searches")        # from before downloads were counted instead
+    if type(searches) is int and searches >= 0:
+        chosen = {"daily_downloads": min(TRIES * searches, MAX_DOWNLOADS), **chosen}
+    return {k: v for k, v in chosen.items() if k in SETTINGS and SETTINGS[k][1](v)}
 
 
 def settings():

@@ -22,7 +22,8 @@ whole show straight away, ahead of the normal scan. Episodes of one show share a
 the gear at the top right you can turn on compact lists, with one line for each row, pick
 light or dark colors, and choose how many videos are checked at the same time. "History", under "More", lists finished
 checks and every change made to a subtitle. "Download
-failures" there gives one text file with every problem, for troubleshooting.
+failures" there gives one text file with every problem, for troubleshooting, and "Download new failures" only what was found
+since the last download of either.
 
 ## Fix subtitles with Bazarr (optional)
 Add `--bazarr 6767` to the install command, with the port Bazarr has on this server, or give a full address such as
@@ -33,13 +34,14 @@ This works on `.srt` files next to the video that Bazarr knows about, one at a t
 saved first, in the data folder under `replaced`.
 
 **Find another subtitle** is a button on subtitles that are not in sync. It can also run by itself for subtitles that need
-attention: choose how many videos a day under Settings, or with `--auto-search N`. They are spread over the day, and the
-same subtitle is not searched for twice. Bazarr deletes the subtitle, puts that download on its blacklist and searches
+attention: set a daily download limit under Settings, or use `--auto-search N`. Searches then run one right after the other
+until that many subtitles were downloaded in the last 24 hours. The same subtitle is not searched for twice. Bazarr deletes the subtitle, puts that download on its blacklist and searches
 again; if it did not download the subtitle itself, it only searches. What it finds is compared with the speech, and up to
 two more are tried. The best one is kept. If none is clearly better than the old one, the old one is put back.
 
-OpenSubtitles.com allows 20 downloads a day with a free account and 1,000 with VIP. One video can use 3, so choose about 6
-videos a day with a free account and about 300 with VIP. Bazarr's own downloads count toward the same limit.
+OpenSubtitles.com allows 20 downloads a day with a free account and 1,000 with VIP. One video can use 3, and
+a search that finds nothing uses none. Searches started with a button count toward the limit but are not stopped by it.
+Bazarr's own downloads count at OpenSubtitles.com too, but are not seen here, so choose a number a bit below your account's.
 When Bazarr or its subtitle sites have trouble, automatic searches pause for 15 minutes, and twice as long after each
 further failure in a row, up to 12 hours. A search that works ends that.
 A video that Bazarr cannot work on, for example because it is not in its list, is skipped without a pause and tried again
@@ -50,12 +52,12 @@ The button is there to run it again, or for searches from before this was automa
 speech, and saves the file only if the result is in sync. Lines from a scene that the video does not have may be left out.
 
 Under Settings you can turn the order around with **Sync first**. Subtitles that need attention are then synced by
-themselves, one after another, as long as automatic searches are not set to 0. A sync uses no downloads and does not count
-toward the daily number. Only a subtitle that cannot be synced, or that does not fit the speech anywhere, is searched for.
+themselves, one after another, whenever no search can start, as long as the daily limit is not 0. A sync uses no
+downloads. Only a subtitle that cannot be synced, or that does not fit the speech anywhere, is searched for.
 
 **Find subtitle** is a button on videos that have no English subtitle. Under Settings, "Find subtitles for videos that have
 none" does the same by itself. Those searches come after the ones for subtitles that are out of sync, and share the daily
-number. What Bazarr finds is checked like any other subtitle.
+limit. What Bazarr finds is checked like any other subtitle.
 
 **Delete SRT** appears when a sync did not work. Bazarr also rejects its last download, so that it does not come straight
 back. It may download a different one, which is then checked.
@@ -109,7 +111,7 @@ To check everything after a trial, add ` -s -- --all` to the end of that line. R
 | `--hours N` | 24 | how often to look for new or changed files |
 | `--skip NAME` | none | leave out a library by its folder name, for example `--skip Anime`; `--skip ""` brings it back |
 | `--bazarr PORT` | none | turn on the "Find another subtitle" button; `--bazarr ""` turns it off |
-| `--auto-search N` | 0 | automatic searches in 24 hours, when Bazarr is set up, up to 1000; 0 leaves only the button. The settings page wins over this |
+| `--auto-search N` | 0 | turns on automatic searches, when Bazarr is set up, with a daily limit of 3 downloads for each N, up to 1000; 0 leaves only the button. The settings page wins over this |
 | `--trial` | | check about 20 random videos; an existing trial list is kept |
 | `--trial-size N` | | start a new trial with N random videos that have no result yet; earlier results are kept |
 | `--also NAME` | | add a video to the trial, by any part of its folder or file name |

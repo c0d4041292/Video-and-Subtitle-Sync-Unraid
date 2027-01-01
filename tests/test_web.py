@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import time
 import threading
 import urllib.error
 import urllib.request
@@ -247,11 +248,11 @@ def test_progress(site):
 
 def test_settings(site):
     chosen = site.root / "config" / "settings.json"
-    start = {"default_check": "full", "compact": False, "theme": "system", "videos_at_once": 1, "scan_order": "path", "auto_searches": 0,
+    start = {"default_check": "full", "compact": False, "theme": "system", "videos_at_once": 1, "scan_order": "path", "daily_downloads": 0,
              "fix_order": "search_first", "find_missing": False}
     assert site("/api/status")[1]["settings"] == start
     picked = {}
-    for name, value in (("default_check", "quick"), ("compact", True), ("theme", "dark"), ("videos_at_once", 3), ("scan_order", "runtime_long"), ("auto_searches", 300),
+    for name, value in (("default_check", "quick"), ("compact", True), ("theme", "dark"), ("videos_at_once", 3), ("scan_order", "runtime_long"), ("daily_downloads", 300),
                         ("fix_order", "sync_first"), ("find_missing", True)):
         picked[name] = value
         assert site("/api/settings", {"name": name, "value": value}) == (200, {"settings": {**start, **picked}})
@@ -260,7 +261,7 @@ def test_settings(site):
     for name, bad in (("default_check", ("other", None, ["quick"], {})), ("compact", ("yes", None, 1, [])),
                       ("theme", ("pink", None, '"><script>', ["dark"])), ("videos_at_once", (0, 5, -1, "2", 2.0, True, None)),
                       ("scan_order", ("size", None, ["path"], 1)),
-                      ("find_missing", (1, "yes", None)), ("fix_order", ("other", None, True, [])), ("auto_searches", (-1, 1001, "300", 2.5, True, None)),
+                      ("find_missing", (1, "yes", None)), ("fix_order", ("other", None, True, [])), ("daily_downloads", (-1, 1001, "300", 2.5, True, None)),
                       ("other", (1,)), (None, (1,)), (["theme"], ("dark",))):
         for value in bad:
             assert site("/api/settings", {"name": name, "value": value})[0] == 400, (name, value)
@@ -269,6 +270,12 @@ def test_settings(site):
     for broken in ("", "[]", '{"default_check": "x"}', '{"default_check": [], "videos_at_once": 99, "more": 1}'):
         chosen.write_text(broken)
         assert site("/api/status")[1]["settings"] == start
+    for searches, downloads in ((100, 300), (600, 1000), (0, 0), (-1, 0), ("9", 0)):      # a number of searches, before
+        chosen.write_text(json.dumps({"auto_searches": searches}))
+        assert site("/api/status")[1]["settings"]["daily_downloads"] == downloads
+    chosen.write_text('{"auto_searches": 100}')
+    site("/api/settings", {"name": "compact", "value": True})
+    assert json.loads(chosen.read_text()) == {"daily_downloads": 300, "compact": True}      # kept when something else is saved
 
 
 def test_history(site):
@@ -340,6 +347,42 @@ def test_failures_file(site, monkeypatch):
     import report
     monkeypatch.setattr(report, "MOST", 2)
     assert "the newest 2 of them listed" in site("/api/failures", raw=True)[2]
+    db.close()
+
+
+def test_only_new_failures(site):
+    import sqlite3
+    last = site.root / "config" / "failures-downloaded.json"
+    assert site("/api/failures?new=1", raw=True)[0] == 503 and not last.exists()       # a failed download does not count
+    db = sqlite3.connect(server.DB_PATH)
+    sample.build().backup(db)
+    db.execute("CREATE TABLE history (id TEXT, at, action, path, sub_path, result, message, auto)")
+    db.execute("INSERT INTO history VALUES ('a','2026-01-01T00:00:00Z','sync','/m/Old.mkv','/m/a.srt','failed','x',0)")
+    db.execute("UPDATE files SET checked_at='2026-01-01T00:00:00Z'")
+    db.commit()
+
+    def fetch(new):
+        """Returns once the time is saved too, which happens right after the file was sent."""
+        before = last.stat().st_mtime_ns if last.exists() else None
+        got = site("/api/failures" + ("?new=1" if new else ""), raw=True)
+        for _ in range(200):
+            if last.exists() and last.stat().st_mtime_ns != before:
+                return [json.loads(x)["path"] for x in got[2].splitlines() if x.startswith('{"')], got[1], got[2]
+            time.sleep(0.01)
+        raise AssertionError("the time was not saved")
+    first = fetch(True)[0]
+    assert "/m/Old.mkv" in first and len(first) > 2                # never downloaded before, so all of them
+    assert site("/api/status")[1]["failures_at"] == json.loads(last.read_text())["at"] > "2026-01-02"
+    listed, headers, text = fetch(True)
+    assert listed == [] and "since the previous download" in text and "-new-failures-" in headers["Content-Disposition"]
+    path = db.execute("SELECT path FROM files WHERE status='needs_attention'").fetchone()[0]
+    db.execute("UPDATE files SET checked_at='2099-01-01T00:00:00Z' WHERE path=?", (path,))
+    db.execute("INSERT INTO history VALUES ('b','2099-01-01T00:00:00Z','sync','/m/New.mkv','/m/b.srt','no_fix','x',0)")
+    db.commit()
+    assert fetch(True)[0] == ["/m/New.mkv", path]
+    assert len(fetch(False)[0]) == len(first) + 1                  # the other button still has all
+    last.write_text('{"at": 5}')
+    assert len(fetch(True)[0]) == len(first) + 1
     db.close()
 
 

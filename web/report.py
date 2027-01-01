@@ -24,6 +24,10 @@ How to read this file:
 - check_type "quick" listened to parts of the video, and "full" to all of it.
 - source "embedded" is a subtitle inside the video file. "external" is a separate file.
 """
+ONLY_NEW = """\
+- Only what was found since the previous download, {since}, is listed. Videos that were checked again since then are
+  included, also if the problem is the same. "videos" in the summary counts everything.
+"""
 SECRETS = [
     (re.compile(r"(?i)\b((?:x-)?api[-_ ]?key|token|password|passwd|secret|authorization)(\s*[=:]\s*)(?:bearer\s+|basic\s+)?[^\s&\"',;]+"), r"\1\2[removed]"),
     (re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://)[^\s/@]+@"), r"\1[removed]@"),
@@ -59,8 +63,9 @@ def section(title, rows, total):
     return "\n".join([f"== {title} ({total}{note}) ==", *(rows or ["None."]), ""])
 
 
-def build(now, results, files, fixes, fixes_total):
-    """files: {status: [file rows with their subtitles]}. fixes: rows of the history, newest first."""
+def build(now, results, files, fixes, fixes_total, since=None):
+    """files: {status: [file rows with their subtitles]}. fixes: rows of the history, newest first.
+    since: the time of the previous download, if only what came after it is in here."""
     counts = {}
     for library in results["libraries"]:
         for status, n in library["counts"].items():
@@ -80,5 +85,5 @@ def build(now, results, files, fixes, fixes_total):
     fixed = section("SUBTITLE FIXES THAT DID NOT WORK", [
         line(r, ("at", "action", "auto", "result", "title", "path", "sub_path", "message")) for r in fixes], fixes_total)
     about["reasons"] = reasons
-    text = "\n".join([INTRO.format(now=now), "== SUMMARY ==", json.dumps(about, ensure_ascii=False, indent=1), "", out[0], fixed, out[1]])
+    text = "\n".join([INTRO.format(now=now) + (ONLY_NEW.format(since=since) if since else ""), "== SUMMARY ==", json.dumps(about, ensure_ascii=False, indent=1), "", out[0], fixed, out[1]])
     return without_key(text)
