@@ -42,6 +42,7 @@ class Stand:
     def __init__(self, folder, offers, known=True):
         self.folder, self.offers, self.jobs, self.log = folder, list(offers), [], []
         self.down, self.history = set(), []
+        self.sites = {"opensubtitlescom": "Good", "other": "Good"}
         self.listed, self.copies, self.missing = "Film (2001).mkv", 1, set()
         self.sub = "/elsewhere/Film (2001)/Film (2001).en.srt"
         if known:
@@ -92,6 +93,8 @@ class Stand:
             return 404, "Movie not found"
         if what == "GET system/status":
             return 200, {"data": {"bazarr_version": "1.6.2"}}
+        if what == "GET providers":
+            return 200, {"data": [dict(name=n, status=s, retry="-") for n, s in self.sites.items()]}
         if what == "GET system/jobs":
             return 200, {"data": self.jobs[-10:]}
         if what == "GET movies":
@@ -715,6 +718,23 @@ def test_throttled_sites_pause_searches_even_if_the_sync_works(film, monkeypatch
         assert film.worker.troubles == n
         film.worker.one(follow(film))
         assert film.last()["result"] == "synced" and film.worker.troubles == n
+
+
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("sites, pauses", [
+    (dict(opensubtitlescom="DownloadLimitExceeded", other="Good"), True), (dict(opensubtitlescom="Timeout", other="Timeout"), True),
+    (dict(opensubtitlescom="Good", other="DownloadLimitExceeded"), False), (dict(opensubtitlescom="Timeout", other="Good"), False)])
+def test_sites_that_refuse_without_saying_so(film, sites, pauses, known):
+    """Bazarr does not always mention it in the job. The subtitle must not count as searched for then."""
+    film.start([], known=known).sites = sites
+    limit_to(9)
+    old = film.sub.read_bytes()
+    assert automatic(film)[0] == "search"
+    film.worker.one(film.store.replacement("waiting"))
+    assert film.last()["result"] == "kept" and film.sub.read_bytes() == old
+    assert film.worker.troubles == pauses and ("not answering" in film.last()["message"]) == pauses
+    film.store.db.execute("DELETE FROM replacements WHERE state='waiting'")
+    assert automatic(film)[1]["waiting"] == pauses                   # still to be searched for, after the pause
 
 
 def test_troublesome_video_does_not_hold_up_the_rest(film, monkeypatch):

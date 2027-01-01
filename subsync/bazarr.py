@@ -171,6 +171,14 @@ class Bazarr:
         return self._job(lambda n: n == "Searching subtitles" or re.match("Search(ing|ed) ", n) and item["title"] in n,
                          "PATCH", item["kind"] + "/subtitles", {**item["ids"], **_flags(sub)})
 
+    def throttled(self, said):
+        """Whether a search that found nothing could not look properly. said: what its job said. A search without a
+        rejected download does not say so, nor does the one that runs into a limit, so Bazarr's list of sites is asked."""
+        if "throttled" in said.lower():
+            return True
+        status = {p["name"]: p["status"] for p in self.call("GET", "providers")["data"]}
+        return status.get("opensubtitlescom") == "DownloadLimitExceeded" or all(s != "Good" for s in status.values())
+
     def upload(self, item, sub, content):
         name = f"subsync-{uuid.uuid4().hex}.srt"
         return self._job(lambda n: name in n, "POST", item["kind"] + "/subtitles",

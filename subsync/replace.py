@@ -415,7 +415,7 @@ class Attempt:
             self.downloaded()
             self.now_path = new
             return "found", "Bazarr found a subtitle. It is checked next."
-        self.throttled = "throttled" in said.lower()
+        self.throttled = client.throttled(said)
         why = " Its subtitle sites are not answering at the moment." if self.throttled else ""
         return "none", f"Bazarr found no English subtitle for this video.{why}"
 
@@ -478,7 +478,7 @@ class Attempt:
 
         self.tell("Finishing up.")
         self.now_path = settle(client, self.path, undo, self.pause)
-        self.throttled = not tried and "throttled" in said.lower()
+        self.throttled = not tried and not self.surprise and client.throttled(said)
         if self.surprise:
             return "kept", "The subtitle that was already there turned out to be in sync, so it was put back."
         if best and best["status"] == "in_sync":
