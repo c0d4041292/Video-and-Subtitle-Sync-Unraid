@@ -17,7 +17,7 @@ from make_samples import movie, srt, subtitles
 from subsync import config, media, mkv, saved, store
 from subsync import __main__ as app
 from subsync.align import STEP, Result, _loose, align, cue_signal
-from subsync.check import _ext_tags, check, externals, judge, summary
+from subsync.check import _doubtful, _embedded_rows, _ext_tags, check, externals, judge, summary
 from subsync.names import describe
 from subsync.store import SCHEMA, Store
 
@@ -173,7 +173,8 @@ def test_quick_check(lib, tmp_path):
     cols, rows = run(subtitles(lines, 2, offset=2))
     assert (cols["reason"], cols["check_type"]) == ("offset", "quick") and abs(rows[0]["offset_s"] - 2) < 0.25
     cols, rows = run(subtitles(lines, 2, cuts=[(1400, 5)]))
-    assert cols["reason"] == "jump" and abs(rows[0]["max_offset_s"] - 5) < 0.3
+    assert (cols["reason"], cols["check_type"]) == ("jump", "full") and abs(rows[0]["max_offset_s"] - 5) < 0.3   # confirmed
+    saved.forget(str(m))
     cols, rows = run(subtitles(movie(8, 45)[1], 1))              # no clear answer: the whole file is read
     assert (cols["reason"], cols["check_type"]) == ("no_match", "full") and got[-1] == (got[0][0], 1.0, "full", "unsure", 1.0)
     first = next(i for i, g in enumerate(got) if g[2] == "full")                 # the bar starts again for the full check
@@ -649,6 +650,36 @@ def test_live_captions(monkeypatch):
         assert (r["status"], r["reason"]) == want and "loosely, like live captions" in r["message"]
 
 
+def test_one_stretch_far_off_is_chance():
+    """A scene that fits two minutes away, between parts that fit in place, is no cut. A longer or smaller shift still counts."""
+    speech, lines = fake_speech()
+    moved = lambda by, since, until: [(a + by * (since < a < until), b + by * (since < a < until)) for a, b in lines]
+    assert judge(speech, moved(110, 2500, 2700), dict(forced=0))["status"] == "in_sync"
+    for by, since, until in ((110, 2500, 3000), (5, 2500, 2900), (-48, 4500, 9999)):
+        assert judge(speech, moved(by, since, until), dict(forced=0))["reason"] == "jump"
+
+
+def test_partial_tracks_are_not_compared():
+    """Forced and commentary tracks do not follow the film's speech, so they say nothing about the other subtitles."""
+    speech, lines = fake_speech()
+    fine = judge(speech, lines, dict(forced=0))
+    other = fake_speech(seed=4)[1]
+    for row, word in ((dict(forced=1), "forced"), (dict(forced=0, title="Commentary with the director"), "commentary")):
+        r = judge(speech, other, row)
+        assert r["reason"] == "too_few_lines" and word in r["message"]
+        assert summary([fine, r])["status"] != "needs_attention"
+    streams = [dict(index=2, codec_name="subrip", tags=dict(title="FORCED Eng"), disposition={}),
+               dict(index=3, codec_name="subrip", tags={}, disposition={})]
+    assert [row["forced"] for row, _ in _embedded_rows(streams, {2: [], 3: []})] == [1, 0]
+
+
+def test_quick_check_confirms_odd_trouble():
+    row = dict(status="needs_attention", reason="offset", confidence=0.9, max_offset_s=2.0)
+    assert not _doubtful(row) and not _doubtful(dict(row, status="in_sync", reason=None, max_offset_s=0.1))
+    for change in (dict(reason="jump"), dict(reason="drift"), dict(confidence=0.3), dict(max_offset_s=-48.0)):
+        assert _doubtful(dict(row, **change))
+
+
 def test_several_jumps():
     speech, lines = fake_speech()
     late = [(a + d, b + d) for a, b in lines for d in [10 * sum(a > x for x in (1500, 3000, 4000))]]
@@ -661,7 +692,7 @@ def test_new_rules_recheck_only_what_they_may_improve(tmp_path):
     st = Store(str(tmp_path))
     found = {f"/movies/{x}.mkv": (describe(f"/movies/{x}.mkv", "/movies"), 1, 1, "") for x in "abc"}
     st.add(found)
-    for reason in ("unclear", "offset", None):
+    for reason in ("unclear", "too_few_lines", None):
         st.finish(st.take(True)["id"], dict(duration_s=1, status="x", reason=reason, message=None), [])
     st.add(found)
     assert st.pending() == 0

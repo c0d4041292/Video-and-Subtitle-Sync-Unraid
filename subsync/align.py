@@ -23,6 +23,7 @@ WHOLE_Z, WHOLE_MARGIN = 6.5, 1.7    # for the film as one piece; subtitles of ot
 # Live captions wander by a second or two around the right time, and fill the screen for minutes, which leaves little to compare.
 LOOSE_S, LOOSE_Z, LOOSE_WINDOWS, LOOSE_SHARE = 2.0, 3.0, 6, 0.5      # subtitles of other videos reached a share of 0.28
 CONTRAST = 0.04               # least speech with pauses, times lines with gaps, to compare; about 0.16 in an ordinary film
+AWAY_S, BACK_S = 30.0, 2.0    # no cut moves subtitles this far and then back to where they were, so that is a chance match
 PART_Z, HEARD_S = 5.5, 25.0          # a part disagrees with this score, or with this much speech and no match
 
 
@@ -302,6 +303,8 @@ def _align(speech, cues, max_offset_s, bias_s, ratios, spans=None, tell=None):
     if not good.any():
         return Result(float(np.median(offs)), 0.0, float(np.median(offs)), 0.0, "steady", points, gap=gap)
 
+    if (away := _chance_matches(offs, good)) is not None:
+        good &= ~away
     t, o = centres[good], offs[good]
     typical = float(np.median(o))
     if len(t) < 3:
@@ -337,6 +340,21 @@ def _align(speech, cues, max_offset_s, bias_s, ratios, spans=None, tell=None):
     if abs(worst) > max_offset_s + (abs(1 / ratio - 1) + 0.01) * duration:
         confidence = 0.0                      # beyond anything that was searched for
     return Result(typical, float(drift), float(worst), confidence, kind, points, at, before, after, jumps, gap)
+
+
+def _chance_matches(offs, good):
+    """Windows that fit somewhere far off while all around them fits at one offset, or None. Three in a row that agree with
+    each other are no accident, and are left in."""
+    away = good & (np.abs(offs - np.median(offs[good])) > AWAY_S)
+    near = np.flatnonzero(good & ~away)
+    if not away.any() or away.sum() >= 0.25 * good.sum() or len(near) < 4:
+        return None
+    first, last = np.flatnonzero(away)[[0, -1]]
+    if near[1] > first or near[-2] < last or abs(np.median(offs[near[:2]]) - np.median(offs[near[-2:]])) > BACK_S:
+        return None
+    if any(away[i:i + 3].all() and np.ptp(offs[i:i + 3]) < 1 for i in range(len(offs) - 2)):
+        return None
+    return away
 
 
 def _step(o):

@@ -85,6 +85,11 @@ def _state(x):
     return "in sync" if abs(x) <= config.THRESHOLD_S else f"{_secs(x)} {_side(x)}"
 
 
+def partial(row):
+    """Whether a track holds only some of the lines, or other speech than the film's. Such a track fits nowhere for certain."""
+    return bool(row["forced"] or re.search(r"(?i)\bcommentary\b", row.get("title") or ""))
+
+
 def judge(speech, cues, row, spans=None, tell=None):
     """Fill in the result columns of one subtitle row. tell, if given, is called with the fraction that is done."""
     row.update(status="could_not_check", reason=None, message=None, offset_s=None, drift_s=None,
@@ -94,6 +99,9 @@ def judge(speech, cues, row, spans=None, tell=None):
     if len(cues) < config.MIN_CUES:
         what = "a forced track with" if row["forced"] else "only"
         return dict(row, reason="too_few_lines", message=f"This is {what} {len(cues)} spoken lines, too few to compare.")
+    if partial(row):
+        what = "a forced track, with only some of the lines" if row["forced"] else "a commentary track"
+        return dict(row, reason="too_few_lines", message=f"This is {what}, so its timing is not compared with the speech.")
     r = align(speech, cues, config.MAX_OFFSET_S, spans=spans, tell=tell)
     level = "high" if r.confidence >= 0.6 else "medium" if r.confidence >= 0.2 else "low"
     row.update(offset_s=round(r.offset_s, 2), drift_s=round(r.drift_s, 2), max_offset_s=round(r.max_offset_s, 2),
@@ -168,7 +176,8 @@ def _embedded_rows(streams, cues):
         tags = s.get("tags", {})
         out.append((dict(source="embedded", stream_index=s["index"], sub_path=None, codec=s.get("codec_name"),
                          language=tags.get("language"), title=tags.get("title"),
-                         forced=int(bool(s["disposition"].get("forced"))), unsupported=s["index"] not in cues),
+                         forced=int(bool(s["disposition"].get("forced") or re.search(r"(?i)\bforced\b", tags.get("title") or ""))),
+                         unsupported=s["index"] not in cues),
                     cues.get(s["index"], [])))
     return out
 
@@ -189,7 +198,7 @@ def _external_rows(external):
 def _quick(path, audio, external, inside, duration, report, compared):
     """Rows from listening to parts of the file and None, or None and why that did not settle it."""
     pairs = inside + _external_rows(external)
-    enough = [found for _, found in pairs if len(found) >= config.MIN_CUES]
+    enough = [found for row, found in pairs if len(found) >= config.MIN_CUES and not partial(row)]
     if not enough:
         return [judge(None, found, row) for row, found in pairs], None      # nothing to compare, so nothing to read
     spans = quick_spans(duration, max(found[-1][1] for found in enough))
@@ -199,7 +208,13 @@ def _quick(path, audio, external, inside, duration, report, compared):
     except media.ReadError:
         return None, "no_parts"
     rows = _judge_all(speech, pairs, spans, compared)
-    return (None, "unsure") if any(r["reason"] == "unclear" for r in rows) else (rows, None)
+    return (None, "unsure") if any(r["reason"] == "unclear" or _doubtful(r) for r in rows) else (rows, None)
+
+
+def _doubtful(row):
+    """Trouble that a few minutes of sound can suggest by chance, so that all of it has to confirm it."""
+    return row["status"] == "needs_attention" and (
+        row["reason"] != "offset" or row["confidence"] < 0.6 or abs(row["max_offset_s"]) > 10)
 
 
 def check(path, subs, report=None, quick=False):
