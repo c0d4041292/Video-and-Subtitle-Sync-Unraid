@@ -103,7 +103,8 @@ def judge(speech, cues, row, spans=None, tell=None):
     if abs(r.max_offset_s) <= config.THRESHOLD_S and r.gap:
         return dict(row, reason="unclear", message="Part of this is in sync, but a long stretch did not match clearly.")
     if abs(r.max_offset_s) <= config.THRESHOLD_S:
-        return dict(row, status="in_sync")
+        return dict(row, status="in_sync", message="In sync, but loosely, like live captions. Single lines can be a second or two "
+                    "off." if r.loose else None)
     row["status"] = "needs_attention"
     speed = r.drift_s / (len(speech) * STEP)
     if r.kind == "drift" and abs(speed) >= 0.02:
@@ -120,6 +121,9 @@ def judge(speech, cues, row, spans=None, tell=None):
             f"The timing changes {r.jumps} times, first around {at} (h:mm), and by the end"
         return dict(row, reason="jump",
                     message=f"The subtitles start {_state(r.before_s)}. {how} they are {_state(r.after_s)}.")
+    if r.loose:
+        return dict(row, reason="offset", message=f"The subtitles follow the speech loosely, like live captions, and are mostly "
+                    f"about {_secs(r.offset_s)} {_side(r.offset_s)}.")
     return dict(row, reason="offset", message=f"The subtitles are {_secs(r.offset_s)} {_side(r.offset_s)}.")
 
 
@@ -262,7 +266,8 @@ def check(path, subs, report=None, quick=False):
         heard = len(speech) * STEP
         if media.picture_after(path, heard + 60):
             return dict(base, reason="read_error", message="The audio stops well before the end of the file."), []
-        if any(len(found) >= config.MIN_CUES and found[-5][0] > heard + 60 for _, found in pairs):
+        ends = [found[-5][0] for _, found in pairs if len(found) >= config.MIN_CUES]
+        if ends and min(ends) > heard + 60:
             return dict(base, reason="read_error", message=f"The video stops after {_secs(heard)}, but the file says it lasts "
                         f"{_secs(duration)} and the subtitles go on. It may be cut short."), []
         base["duration_s"] = duration = heard     # the length written in the file is wrong

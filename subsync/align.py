@@ -20,6 +20,9 @@ JUMP_COST, SLOPE_COST = 5.0, 3.0
 RELIABLE_Z = 4.5              # enough to measure an offset from
 SUPPORT_Z = 2.0               # enough to agree with the neighbours
 WHOLE_Z, WHOLE_MARGIN = 6.5, 1.7    # for the film as one piece; subtitles of other films reached 5.2 and 1.75, never both
+# Live captions wander by a second or two around the right time, and fill the screen for minutes, which leaves little to compare.
+LOOSE_S, LOOSE_Z, LOOSE_WINDOWS, LOOSE_SHARE = 2.0, 3.0, 6, 0.5      # subtitles of other videos reached a share of 0.28
+CONTRAST = 0.04               # least speech with pauses, times lines with gaps, to compare; about 0.16 in an ordinary film
 PART_Z, HEARD_S = 5.5, 25.0          # a part disagrees with this score, or with this much speech and no match
 
 
@@ -36,6 +39,7 @@ class Result:
     after_s: float = 0.0
     jumps: int = 0
     gap: bool = False         # a long stretch with lines in it did not match
+    loose: bool = False       # the right subtitles, but each part is off by a different bit
 
 
 def cue_signal(cues, n, ratio=1.0):
@@ -170,11 +174,50 @@ def align(speech, cues, max_offset_s=120.0, bias_s=0.0, spans=None, tell=None):
     r = _align(speech, cues, max_offset_s, bias_s, RATIOS, spans, tell and (lambda x: tell(first * x)))
     if (r.confidence < 0.2 or r.gap) and spans is None and (whole := _whole(speech, cues, max_offset_s, bias_s)):
         return whole
+    if r.confidence < 0.2 and spans is None and (loose := _loose(speech, cues, max_offset_s, bias_s)):
+        return loose
     if r.confidence < 0.2 and spans is None:
         wide = _align(speech, cues, max_offset_s, bias_s, STRETCHES, spans, tell and (lambda x: tell(first + (1 - first) * x)))
         if wide.confidence >= 0.4:                # a wider search needs a clearer answer
             return wide
     return r
+
+
+def _contrast(sp, cue, plan):
+    """How much there is to compare in each window: little where people talk without a pause or lines follow without a gap."""
+    chunks, groups = plan
+    spans = [slice(chunks[i][0], chunks[j - 1][1]) for i, j in groups]
+    return np.array([sp[s].std() * cue[s].std() for s in spans])
+
+
+def _loose(speech, cues, max_offset_s, bias_s):
+    """For live captions: the parts that can be compared each fit best near one same offset, all through the video. Or None."""
+    speech = np.asarray(speech, np.float32)
+    n, max_lag, plan = len(speech), int(max_offset_s / STEP), _windows([(0, len(speech))])
+    sp, cue = _highpass(speech), _highpass(cue_signal(cues, n))
+    z, centres = _curves(sp, cue, max_lag, plan)
+    use = (z.max(1) >= LOOSE_Z) & (_contrast(sp, cue, plan) >= CONTRAST)
+    offs = (z[use].argmax(1) - max_lag) * STEP - bias_s
+    if len(offs) < LOOSE_WINDOWS:
+        return None
+
+    def agreeing(among):
+        return max((np.abs(among - o) <= LOOSE_S for o in among), key=np.sum, default=np.zeros(0, bool))
+    fits = agreeing(offs)
+    if fits.sum() < LOOSE_WINDOWS or fits.mean() < LOOSE_SHARE or not all(part.any() for part in np.array_split(fits, 3)):
+        return None
+    if agreeing(offs[~fits]).sum() > max(2, 0.25 * fits.sum()):
+        return None                               # another offset holds for a good part of it, so it jumps
+    offset = float(np.median(offs[fits]))
+    run = longest = 0
+    for fit in fits:
+        run = 0 if fit else run + 1
+        longest = max(longest, run)
+    gap = longest > max(2, 0.1 * len(fits))
+    if gap and abs(offset) > LOOSE_S / 2:
+        return None
+    points = [(float(t), float(o), float(q)) for t, o, q in zip(centres[use], offs, z[use].max(1))]
+    return Result(offset, 0.0, offset, 0.3, "steady", points, gap=gap, loose=True)
 
 
 def _whole(speech, cues, max_offset_s, bias_s):
