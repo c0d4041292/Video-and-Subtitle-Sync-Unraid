@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS subtitles (id INTEGER PRIMARY KEY,
 CREATE INDEX IF NOT EXISTS subtitles_file ON subtitles(file_id);
 CREATE TABLE IF NOT EXISTS replacements (id INTEGER PRIMARY KEY, path TEXT NOT NULL, sub_path TEXT NOT NULL,
   state TEXT NOT NULL, result TEXT, message TEXT, requested_at TEXT NOT NULL, finished_at TEXT, undo TEXT);
-CREATE TABLE IF NOT EXISTS auto_search (id INTEGER PRIMARY KEY CHECK (id = 1), waiting INTEGER NOT NULL, next_at TEXT);
+CREATE TABLE IF NOT EXISTS auto_search (id INTEGER PRIMARY KEY CHECK (id = 1), waiting INTEGER NOT NULL, next_at TEXT, used INTEGER);
 CREATE TABLE IF NOT EXISTS arrivals (path TEXT PRIMARY KEY, app TEXT NOT NULL, gone INTEGER NOT NULL, seen_at REAL NOT NULL,
   next_at REAL NOT NULL, signature TEXT, changed_at REAL, settled INTEGER NOT NULL DEFAULT 0);
 PRAGMA user_version = 1;
@@ -56,10 +56,11 @@ RULES = 6                                 # version of the checking rules, kept 
 CHANGED = {3: ("unclear", "jump"), 4: ("no_english_audio", "read_error"), 5: ("unclear",), 6: ("read_error", "unclear", "no_match")}
 # Columns of replacements: action is 'search', 'sync' or 'delete'. now_path is the file it ended up with. seen is the
 # timing of every subtitle that was tried, so that it is not searched for again. stamp is the version of now_path, as in
-# subs_signature. copy is the saved copy of the old subtitle, within the data folder. now_path, seen and stamp are NULL in
-# rows from before they existed. Rows are never removed: the finished ones are the page's history.
+# subs_signature. copy is the saved copy of the old subtitle, within the data folder. downloads is how many subtitles Bazarr
+# fetched. now_path, seen, stamp and downloads are NULL in rows from before they existed. Rows are never removed: the
+# finished ones are the page's history.
 ACTION_COLUMNS = {"action": "TEXT NOT NULL DEFAULT 'search'", "auto": "INTEGER NOT NULL DEFAULT 0", "now_path": "TEXT",
-                  "seen": "TEXT", "stamp": "TEXT", "copy": "TEXT"}
+                  "seen": "TEXT", "stamp": "TEXT", "copy": "TEXT", "downloads": "INTEGER"}
 SUBTITLE_COLUMNS = {"jump_at_s": "REAL"}
 
 
@@ -96,7 +97,8 @@ class Store:
         with self.lock, self.db:
             self.db.executescript(SCHEMA)
             for table, columns in (("files", {**NEW_COLUMNS, **STATE_COLUMNS}), ("subtitles", SUBTITLE_COLUMNS),
-                                   ("replacements", ACTION_COLUMNS)):
+                                   ("replacements", ACTION_COLUMNS),
+                                   ("auto_search", {"used": "INTEGER"})):
                 have = {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}
                 for c, kind in columns.items():
                     if c not in have:
@@ -396,17 +398,24 @@ class Store:
                 "ORDER BY checked_at, id", NONE)]
             return sorted(found, key=lambda x: max((b["finished_at"] or "" for b in x[1] if b["action"] == "find"), default=""))
 
-    def recent_auto(self, since):
+    def downloads(self, since):
+        """[(time, subtitles downloaded)] of all work that used any, also after a button press. Oldest first."""
+        def count(r):
+            if r["downloads"] is not None:
+                return r["downloads"]
+            if r["action"] == "search":           # a row from before they were counted: all it tried, and the old one
+                return max(0, len(json.loads(r["seen"] or "[]")) - 1)
+            return int(r["result"] == "found")
         with self.lock:
-            return [r[0] for r in self.db.execute("SELECT requested_at FROM replacements WHERE auto AND action IN ('search','find') AND "
-                                                  "requested_at>? "
-                                                  "ORDER BY requested_at", (since,))]
+            rows = self.db.execute("SELECT coalesce(finished_at, requested_at) AS at, action, result, seen, downloads FROM "
+                                   "replacements WHERE coalesce(finished_at, requested_at)>? ORDER BY at", (since,)).fetchall()
+        return [(r["at"], count(r)) for r in rows if count(r)]
 
-    def auto_state(self, waiting, next_at):
+    def auto_state(self, waiting, next_at, used):
         with self.lock, self.db:
-            self.db.execute("INSERT INTO auto_search VALUES (1,?,?) ON CONFLICT (id) DO UPDATE SET waiting=excluded.waiting, "
-                            "next_at=excluded.next_at WHERE waiting!=excluded.waiting OR next_at IS NOT excluded.next_at",
-                            (waiting, next_at))
+            self.db.execute("INSERT INTO auto_search (id,waiting,next_at,used) VALUES (1,?,?,?) ON CONFLICT (id) DO UPDATE SET "
+                            "waiting=excluded.waiting, next_at=excluded.next_at, used=excluded.used WHERE waiting!=excluded.waiting "
+                            "OR next_at IS NOT excluded.next_at OR used IS NOT excluded.used", (waiting, next_at, used))
 
     def kind(self, path):
         with self.lock:

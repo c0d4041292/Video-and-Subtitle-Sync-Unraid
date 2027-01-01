@@ -371,29 +371,131 @@ def test_sync_that_cannot_work_is_not_repeated(film):
     assert film.last()["action"] == "search" and film.store.replacement("waiting") is None
 
 
-def test_many_automatic_searches_a_day(film, monkeypatch):
-    """Syncs do not count, and the time between searches leaves room for all of them."""
+def automatic(film):
+    """What is started by itself now, and how the page is told."""
+    film.worker.automatic()
+    r = film.store.replacement("waiting")
+    return r and r["action"], dict(film.store.db.execute("SELECT waiting, next_at, used FROM auto_search").fetchone())
+
+
+def add_video(film, name):
+    """Another one that needs attention. Bazarr does not know it."""
+    path = film.video.replace("Film (2001).mkv", name + ".mkv")
+    film.store.add({path: (dict(title=name, kind="movie", library="Movies", series=None, season=None, episode=None,
+                                episode_end=None), 1, 1, "new")})
+    film.store.finish(film.store.take(True)["id"], dict(duration_s=1, status="needs_attention", reason="offset", message="x"),
+                      [dict(source="external", sub_path=path[:-4] + ".srt", forced=0, status="needs_attention")])
+
+
+def limit_to(n, **more):
+    with open(os.path.join(replace.config.CONFIG_DIR, "settings.json"), "w") as f:
+        json.dump({"daily_downloads": n, **more}, f)
+
+
+def used_up(film, downloads, hours_ago=0, action="search"):
+    at = replace.now(replace.timedelta(hours=-hours_ago))
+    film.store.db.execute("INSERT INTO replacements (path,sub_path,state,result,requested_at,finished_at,action,downloads) "
+                          "VALUES ('x','x','done','kept',?,?,?,?)", (at, at, action, downloads))
+
+
+def test_searches_follow_each_other_without_a_wait(film):
     film.start([])
-    monkeypatch.setattr(replace.config, "AUTO_SEARCHES", 480)
-    add = "INSERT INTO replacements (path,sub_path,state,requested_at,action,auto) VALUES ('x','x','done',?,?,1)"
-    film.store.db.execute(add, (replace.now(replace.timedelta(seconds=-150)), "search"))
-    film.store.db.execute(add, (replace.now(), "sync"))
-    film.worker.automatic()
-    assert film.store.replacement("waiting") is None
-    film.store.db.execute("UPDATE replacements SET requested_at=? WHERE action='search'",
-                          (replace.now(replace.timedelta(seconds=-170)),))
-    film.worker.automatic()
-    assert film.store.replacement("waiting")["action"] == "search"
+    limit_to(3)
+    for name in "AB":
+        add_video(film, name)
+    done = []
+    for _ in range(3):
+        assert film.worker.automatic() == 1                          # look again at once
+        r = film.store.replacement("waiting")
+        done.append(r["path"])
+        film.store.update_replacement(r["id"], state="done", result="kept", seen='[""]', downloads=0)
+        film.store.db.execute("DELETE FROM files WHERE path=?", (r["path"],))
+    assert len(set(done)) == 3 and automatic(film) == (None, dict(waiting=0, next_at=None, used=0))
 
 
-def test_automatic_searches_from_the_settings_page(film, monkeypatch):
+def test_run_goes_from_one_search_to_the_next(film, monkeypatch):
+    film.start([])
+    limit_to(3)
+    for name in "AB":
+        add_video(film, name)
+    clock, waits = [1000.0], []
+    monkeypatch.setattr(replace.time, "monotonic", lambda: clock[0])
+
+    def wait(s):
+        clock[0] += s
+        waits.append(s)
+        return len(waits) > 20
+    film.worker.stop.wait = wait
+    film.worker.run()
+    rows = film.store.db.execute("SELECT path, state FROM replacements WHERE action='search'").fetchall()
+    assert len({r["path"] for r in rows}) == 3 and all(r["state"] == "done" for r in rows)      # within a minute
+
+
+def test_daily_limit_counts_downloads(film):
+    film.start([(str(n), text(n, offset=6 + n)) for n in range(5)])
+    limit_to(5)
+    used_up(film, 9, hours_ago=25)                                   # too long ago
+    action, state = automatic(film)
+    assert action == "search" and state["used"] == 0
+    film.worker.one(film.store.replacement("waiting"))
+    assert film.last()["downloads"] == 3
+    film.store.db.execute("DELETE FROM replacements WHERE state='waiting'")
+    add_video(film, "Other")
+    action, state = automatic(film)                                  # 2 left, and a search can use 3
+    assert action is None and state["used"] == 3 and state["waiting"] == 1
+    assert 86000 < replace.seconds_until(state["next_at"]) <= 86401
+    limit_to(6)
+    assert automatic(film)[0] == "search"
+
+
+def test_when_the_limit_has_room_again(film):
+    film.start([])
+    limit_to(10)
+    used_up(film, 4, hours_ago=20), used_up(film, 0, hours_ago=10), used_up(film, 6, hours_ago=2)
+    used_up(film, 1, hours_ago=1, action="delete")
+    action, state = automatic(film)                                  # 11 used: 4 of them go in 4 hours, and that leaves 3
+    assert action is None and state["used"] == 11 and 3.9 < replace.seconds_until(state["next_at"]) / 3600 <= 4.01
+
+
+def test_small_limit_is_kept_to(film):
+    film.start([(str(n), text(n, offset=6 + n)) for n in range(5)])
+    limit_to(2)
+    assert automatic(film)[0] == "search"
+    film.worker.one(film.store.replacement("waiting"))
+    assert film.last()["downloads"] == 2 and film.last()["result"] == "kept"
+
+
+def test_downloads_of_earlier_searches_are_estimated(film):
+    for action, result, seen in (("search", "kept", '["a","b","c"]'), ("search", "kept", '["a"]'), ("search", "failed", None),
+                                 ("find", "found", '["find"]'), ("find", "none", '["find"]'), ("sync", "synced", '["a","b"]')):
+        film.store.db.execute("INSERT INTO replacements (path,sub_path,state,result,requested_at,action,seen) "
+                              "VALUES ('x','x','done',?,?,?,?)", (result, replace.now(), action, seen))
+    assert [n for _, n in film.store.downloads("2020")] == [2, 1]
+
+
+def test_full_disk_pauses_searches(film, monkeypatch):
+    film.start([])
+    limit_to(9)
+
+    def full(*a):
+        raise OSError(replace.errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(replace.shutil, "copyfile", full)
+    old = film.sub.read_bytes()
+    assert automatic(film)[0] == "search"
+    film.worker.one(film.store.replacement("waiting"))
+    assert film.last()["result"] == "failed" and film.worker.troubles == 1 and film.sub.read_bytes() == old
+    assert automatic(film)[0] is None
+
+
+def test_daily_limit_from_the_settings_page(film, monkeypatch):
     chosen = os.path.join(replace.config.CONFIG_DIR, "settings.json")
     monkeypatch.setattr(replace.config, "AUTO_SEARCHES", 7)
-    for text_, want in (("", 7), ('{"auto_searches": 300}', 300), ('{"auto_searches": 0}', 0), ('{"auto_searches": "9"}', 7),
-                        ('{"auto_searches": 5000}', 1000)):
+    for text_, want in (("", 21), ('{"daily_downloads": 300}', 300), ('{"daily_downloads": 0}', 0), ('{"daily_downloads": "9"}', 21),
+                        ('{"daily_downloads": 5000}', 1000), ('{"auto_searches": 300}', 900), ('{"auto_searches": 0}', 0),
+                        ('{"auto_searches": 300, "daily_downloads": 50}', 50)):
         with open(chosen, "w") as f:
             f.write(text_)
-        assert replace.auto_searches() == want
+        assert replace.daily_downloads() == want
 
 
 FITS_NOWHERE = srt(subtitles([(a * 0.7 + 7 * np.sin(a), a * 0.7 + 7 * np.sin(a) + 2) for a, _ in LINES[5:]], 1))
@@ -405,9 +507,9 @@ def sync_first(film, monkeypatch):
         json.dump({"fix_order": "sync_first"}, f)
     monkeypatch.setattr(replace.config, "AUTO_SEARCHES", 1)
     film.start([])
-    # One search has been done already, so today's limit is reached.
-    film.store.db.execute("INSERT INTO replacements (path,sub_path,state,result,requested_at,action,auto) "
-                          "VALUES ('x','x','done','kept',?,'search',1)", (replace.now(),))
+    # One search has used 3 downloads already, so today's limit is reached.
+    film.store.db.execute("INSERT INTO replacements (path,sub_path,state,result,requested_at,action,auto,downloads) "
+                          "VALUES ('x','x','done','kept',?,'search',1,3)", (replace.now(),))
 
     def next_one():
         film.worker.automatic()
@@ -420,7 +522,7 @@ def test_sync_first_needs_no_search(film, sync_first):
     assert sync_first() == "sync"
     film.worker.one(film.store.replacement("waiting"))
     assert film.last()["result"] == "synced" and film.store.replacement("waiting") is None
-    assert len(film.store.recent_auto("2020")) == 1                   # not counted as a search
+    assert len(film.store.downloads("2020")) == 1                   # not counted as a search
 
 
 def test_search_follows_a_sync_that_did_not_work(film, sync_first):
@@ -494,7 +596,7 @@ def test_find_for_a_video_without_subtitles(film, bare):
     r = film.last()
     assert r["result"] == "found" and r["now_path"] == str(film.sub) and film.sub.exists() and "PATCH movies/subtitles" in stand.log
     assert film.checked == [film.video] and film.store.replacement("waiting") is None and not film.heard
-    assert len(film.store.recent_auto("2019")) == 1                   # counts toward the daily number
+    assert film.last()["downloads"] == 1                              # counts toward the daily limit
 
 
 def test_nothing_to_find(film, bare):
@@ -693,8 +795,6 @@ def test_automatic_search(film, monkeypatch):
     assert waiting() == (0, None)                                    # nor one that was tried and rejected
     film.sub.write_text(text(6, offset=5))
     flag()
-    assert waiting() == (1, None)                                    # a new one is, but not straight away
-    film.store.db.execute("UPDATE replacements SET requested_at='2020-01-01T00:00:00Z'")
     monkeypatch.setattr(replace.config, "AUTO_SEARCHES", 0)
     assert waiting() == (0, None)
     monkeypatch.setattr(replace.config, "AUTO_SEARCHES", 10)
