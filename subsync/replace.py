@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 
 from . import bazarr, config, media, saved
 from .bazarr import BazarrError, VideoError
-from .check import _ext_tags, complete, externals, judge, stamp
+from .check import _ext_tags, externals, judge, stamp, whole
 from .retime import retime
 from .store import now
 
@@ -525,7 +525,7 @@ def listen(path, starting):
         starting()
         with tempfile.TemporaryDirectory(prefix="subsync-") as tmp:
             speech = media.read(path, [], audio, tmp)[0]
-        if not complete(speech, float(info.get("format", {}).get("duration") or 0)):
+        if not whole(path, speech, float(info.get("format", {}).get("duration") or 0)):
             raise Refused("The audio stops well before the end of the file.")
         saved.save(path, audio, speech)
     return speech

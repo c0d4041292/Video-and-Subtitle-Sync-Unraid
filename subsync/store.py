@@ -51,9 +51,9 @@ STATE_COLUMNS = {"requested_at": "TEXT", "english_subtitles": "INTEGER", "rules"
 ORDERS = {"path": "path", "added_new": "added DESC", "added_old": "added", "size_big": "size_bytes DESC", "size_small": "size_bytes",
           "runtime_short": "nullif(duration_s, 0) IS NULL, duration_s", "runtime_long": "coalesce(duration_s, 0) DESC"}
 NO_PROGRESS = "check_started_at=NULL,progress=NULL,progress_at=NULL,compared=NULL"
-RULES = 5                                 # version of the checking rules, kept with each result
+RULES = 6                                 # version of the checking rules, kept with each result
 # Which results each version may improve. They are checked again if they were made before it.
-CHANGED = {3: ("unclear", "jump"), 4: ("no_english_audio", "read_error"), 5: ("unclear",)}
+CHANGED = {3: ("unclear", "jump"), 4: ("no_english_audio", "read_error"), 5: ("unclear",), 6: ("read_error",)}
 # Columns of replacements: action is 'search', 'sync' or 'delete'. now_path is the file it ended up with. seen is the
 # timing of every subtitle that was tried, so that it is not searched for again. stamp is the version of now_path, as in
 # subs_signature. copy is the saved copy of the old subtitle, within the data folder. now_path, seen and stamp are NULL in

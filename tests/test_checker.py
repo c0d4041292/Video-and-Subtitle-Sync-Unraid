@@ -73,6 +73,29 @@ def test_many_subtitles_one_movie(lib):
     assert cols["status"] == "needs_attention" and cols["english_subtitles"] == 4 and "4 English subtitles" in cols["message"]
 
 
+def test_wrong_length_in_the_file(lib):
+    """One late line in another subtitle track makes a file claim to be much longer than its sound and pictures."""
+    d, wav, lines = lib
+    late = write(d / "late.srt", "1\n01:44:58,000 --> 01:45:00,000\nJunk\n")
+    out = d / "Long (2004).mkv"
+    ff("-f", "lavfi", "-i", "color=s=64x36:r=2:d=2700", "-i", wav, "-i", late, "-map", 0, "-map", 1, "-map", 2, "-c:v", "libx264",
+       "-preset", "ultrafast", "-c:a", "ac3", "-c:s", "srt", "-metadata:s:a:0", "language=eng", "-metadata:s:s:0", "language=ger", out)
+    assert float(media.probe(str(out))["format"]["duration"]) > 6200
+    sub = write(d / "Long (2004).en.srt", srt(subtitles(lines, 4)))
+    for quick in (True, False):
+        cols, rows = check(str(out), [str(sub)], quick=quick)
+        assert cols["status"] == "in_sync" and abs(cols["duration_s"] - 2700) < 2
+    write(sub, srt(subtitles(lines, 4) + [(t, t + 2) for t in range(2800, 6000, 20)]))
+    cols, rows = check(str(out), [str(sub)])
+    assert cols["reason"] == "read_error" and "cut short" in cols["message"] and not rows
+    short = d / "s.wav"
+    ff("-i", wav, "-t", 1200, short)
+    ff("-f", "lavfi", "-i", "color=s=64x36:r=2:d=2700", "-i", short, "-map", 0, "-map", 1, "-c:v", "libx264", "-preset", "ultrafast",
+       "-c:a", "ac3", "-metadata:s:a:0", "language=eng", out)
+    cols, rows = check(str(out), [str(sub)])
+    assert cols["reason"] == "read_error" and "audio stops" in cols["message"]
+
+
 def test_delayed_audio_track(lib):
     """An audio track that starts 5 s into the file is what the viewer hears, so it must count."""
     d, wav, lines = lib
@@ -299,6 +322,8 @@ def test_show_called_extras_is_kept(tmp_path, monkeypatch):
     ("/tv/TVShows", "Show (2010)/Season 01/Show (2010) - S01E02 - Pilot.mkv", ("episode", "Show (2010)", 1, 2, None, "Show (2010) S01E02")),
     ("/tv/TVShows", "Show/Season 1/Show - S01E01-E02 - A 720p.mkv", ("episode", "Show", 1, 1, 2, "Show S01E01-E02")),
     ("/tv/TVShows", "Show/s/show.s01e01e02.720p.mkv", ("episode", "Show", 1, 1, 2, "Show S01E01-E02")),
+    ("/tv/TVShows", "Show/s/Show - S01E01-02 - A.mkv", ("episode", "Show", 1, 1, 2, "Show S01E01-E02")),
+    ("/tv/TVShows", "Show/s/Show - S08E05 - 11 Chefs Compete.mkv", ("episode", "Show", 8, 5, None, "Show S08E05")),
     ("/tv/TVShows", "Show/s/Show S01E03-1080p.mkv", ("episode", "Show", 1, 3, None, "Show S01E03")),
     ("/tv/TVShows", "Show/Specials/Show - S00E05.mkv", ("episode", "Show", 0, 5, None, "Show S00E05")),
     ("/tv/TVShows", "Show/Show 3x07.mkv", ("episode", "Show", 3, 7, None, "Show S03E07")),

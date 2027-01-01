@@ -241,7 +241,7 @@ def check(path, subs, report=None, quick=False):
         base["full_reason"] = "embedded" if inside is None else "no_parts"
     tell(None, base["check_type"])
     speech = None if embedded else saved.load(path, audio)
-    if speech is not None and not complete(speech, duration):
+    if speech is not None and not whole(path, speech, duration):
         speech = None
     if speech is not None:
         base.update(check_type="full", full_reason="kept" if asked else None)
@@ -257,10 +257,17 @@ def check(path, subs, report=None, quick=False):
     if read:
         with tempfile.TemporaryDirectory(prefix="subsync-") as tmp:
             speech, cues = media.read(path, embedded if inside is None else [], audio, tmp, duration and (lambda s: tell(min(s / duration, 0.999))))
+    pairs = _embedded_rows(embedded, cues if inside is None else inside) + _external_rows(external)
     if not complete(speech, duration):
-        return dict(base, reason="read_error", message="The audio stops well before the end of the file."), []
+        heard = len(speech) * STEP
+        if media.picture_after(path, heard + 60):
+            return dict(base, reason="read_error", message="The audio stops well before the end of the file."), []
+        if any(len(found) >= config.MIN_CUES and found[-5][0] > heard + 60 for _, found in pairs):
+            return dict(base, reason="read_error", message=f"The video stops after {_secs(heard)}, but the file says it lasts "
+                        f"{_secs(duration)} and the subtitles go on. It may be cut short."), []
+        base["duration_s"] = duration = heard     # the length written in the file is wrong
 
-    rows = _judge_all(speech, _embedded_rows(embedded, cues if inside is None else inside) + _external_rows(external), None,
+    rows = _judge_all(speech, pairs, None,
                       lambda x: tell(1.0, compared=x))
     if not rows:
         return none
@@ -276,6 +283,11 @@ def check(path, subs, report=None, quick=False):
 
 def complete(speech, duration):
     return not duration or len(speech) * 512 / 16000 >= duration * 0.9 - 60
+
+
+def whole(path, speech, duration):
+    """Whether this is the speech of the whole video, also when the file claims to be longer than it is."""
+    return complete(speech, duration) or not media.picture_after(path, len(speech) * STEP + 60)
 
 
 def summary(rows):
