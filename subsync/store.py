@@ -198,13 +198,22 @@ class Store:
                                 (problem, self.noted, problem is not None))
             self.noted = problem
 
-    def take(self, scanning, default="full", order="path"):
+    def take(self, scanning, default="full", order="path", choose=None):
         """The next file to check: requested ones first, then, during a scan, the rest in this order.
 
-        Its check_type is the kind asked for, or the default."""
+        Its check_type is the kind asked for, or the default. choose(rows), if given, picks one of all that
+        are waiting, in that order, or none."""
+        ready = (f"SELECT id, path FROM files WHERE status='pending' AND (requested_at IS NOT NULL OR ?) "
+                 f"ORDER BY requested_at IS NULL, requested_at, {ORDERS[order]}, path")
+        if choose:
+            with self.lock:
+                rows = self.db.execute(ready, (scanning,)).fetchall()
+            chosen = choose(rows)                 # can take seconds, so nobody has to wait for it
         with self.lock, self.db:
-            r = self.db.execute("SELECT id, path FROM files WHERE status='pending' AND (requested_at IS NOT NULL OR ?) "
-                                f"ORDER BY requested_at IS NULL, requested_at, {ORDERS[order]}, path LIMIT 1", (scanning,)).fetchone()
+            if choose:
+                r = chosen and self.db.execute("SELECT id FROM files WHERE id=? AND status='pending'", (chosen["id"],)).fetchone()
+            else:
+                r = self.db.execute(ready + " LIMIT 1", (scanning,)).fetchone()
             if r:
                 self.db.execute("UPDATE files SET status='checking',check_started_at=?,progress=NULL,progress_at=NULL,compared=NULL,"
                                 "full_reason=NULL,check_type=coalesce(requested_type, ?),requested_type=NULL WHERE id=?",

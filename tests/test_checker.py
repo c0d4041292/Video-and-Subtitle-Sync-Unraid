@@ -14,7 +14,7 @@ import pytest
 
 sys.path[:0] = [os.path.dirname(__file__), os.path.dirname(os.path.dirname(__file__))]
 from make_samples import movie, srt, subtitles
-from subsync import config, media, mkv, saved, store
+from subsync import config, disks, media, mkv, saved, store
 from subsync import __main__ as app
 from subsync.align import STEP, Result, _loose, _starts, _whole, align, cue_signal
 from subsync.check import _doubtful, _embedded_rows, _ext_tags, check, externals, judge, summary
@@ -838,7 +838,7 @@ def test_videos_at_once(small, monkeypatch):
     assert done[0] == 16 and max(n for _, n in most) == 3 and all(n == 1 for d, n in most if d > 8)
     monkeypatch.setattr(config, "WORKERS", 2)
     for text, n in (("{}", 2), ("broken", 2), ('{"videos_at_once": 0}', 2), ('{"videos_at_once": true}', 2),
-                    ('{"videos_at_once": "3"}', 2), ('{"videos_at_once": 99}', 4), ('{"videos_at_once": 1}', 1)):
+                    ('{"videos_at_once": "3"}', 2), ('{"videos_at_once": 99}', 6), ('{"videos_at_once": 1}', 1)):
         settings.write_text(text)
         assert app.at_once() == n
 
@@ -869,6 +869,65 @@ def test_why_a_check_was_full(tmp_path):
     st.db.close()
     st = Store(str(tmp_path))                                     # made by the version before
     assert [r[0] for r in st.db.execute("SELECT full_reason FROM history")] == [None, None]
+
+
+def test_never_two_from_the_same_disk(small, monkeypatch):
+    """Six at once are allowed. Ten videos on disk1 come first in the order, then three on disk2."""
+    root, st, _ = small
+    shutil.rmtree(root / "tv/Shows"), shutil.rmtree(root / "tv/Anime/Three"), (root / "tv/Shows/Many").mkdir(parents=True)
+    for i in range(13):
+        p = root / f"tv/Shows/Many/e{i:02}.mkv"
+        p.write_text(""), os.utime(p, (1e9, 1e9))
+    lock, busy, together, order = threading.Lock(), [], [], []
+    (root / "config/settings.json").write_text('{"videos_at_once": 6}')
+
+    def disk(p):
+        return "disk1" if os.path.basename(p) < "e10.mkv" else "disk2"
+
+    def fake(s, i, p, kind="full"):
+        with lock:
+            order.append(os.path.basename(p)), busy.append(disk(p)), together.append(sorted(busy))
+        time.sleep(0.05)
+        with lock:
+            busy.remove(disk(p))
+        s.finish(i, dict(duration_s=1, status="in_sync", reason=None, message=None), [])
+    monkeypatch.setattr(app, "one", fake)
+    monkeypatch.setattr(disks.os, "getxattr", lambda p, name: {"system.LOCATION": disk(p).encode()}[name], raising=False)
+    monkeypatch.setattr(disks, "_known", {})
+    app.scan(st)
+    assert len(order) == 13 and set(order[:2]) == {"e00.mkv", "e10.mkv"}
+    assert ["disk1", "disk2"] in together and all(len(set(b)) == len(b) for b in together)
+
+    def nowhere(path, name):
+        raise OSError(95, "Operation not supported")
+    monkeypatch.setattr(disks.os, "getxattr", nowhere, raising=False)
+    monkeypatch.setattr(disks, "_known", {})
+    st.db.execute("UPDATE files SET status='pending'"), st.db.commit(), order.clear(), together.clear()
+    app.work(st, True)
+    assert len(order) == 13 and max(map(len, together)) == 6 and sorted(order[:6]) == [f"e0{i}.mkv" for i in range(6)]
+
+
+def test_picking_by_disk(monkeypatch):
+    where = dict(a="disk1", b="disk1", c="disk2", d="disk3")
+    monkeypatch.setattr(disks, "_known", {})
+    monkeypatch.setattr(disks.os, "getxattr", lambda p, _: where[p].encode(), raising=False)
+    rows = [dict(path=p) for p in "abcd"]
+    got = lambda *busy: (r := disks.pick(rows, set(busy))) and r["path"]
+    assert [got(), got("disk1"), got("disk1", "disk2"), got("disk1", "disk2", "disk3")] == ["a", "c", "d", None]
+    where["c"] = "disk1"                          # moved since it was looked up
+    assert got("disk1") == "d"
+    disks._known.clear(), monkeypatch.setattr(disks, "LOOK_S", -1)        # out of time: gets one further with each try
+    assert got("disk1") is None
+
+
+def test_requests_are_offered_first(tmp_path):
+    st = Store(str(tmp_path))
+    st.add({f"/movies/{x}.mkv": (describe(f"/movies/{x}.mkv", "/movies"), 1, 1, "") for x in "abc"})
+    st.request(["/movies/b.mkv"])
+    offered = []
+    assert st.take(True, choose=lambda rows: offered.extend(r["path"][8] for r in rows)) is None and offered == list("bac")
+    assert st.take(True, choose=lambda rows: rows[1])["path"] == "/movies/a.mkv"
+    assert st.take(False, choose=lambda rows: rows[0])["path"] == "/movies/b.mkv"
 
 
 def test_a_change_in_small_steps():

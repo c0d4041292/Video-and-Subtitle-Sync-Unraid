@@ -170,7 +170,7 @@ def waiting():
 
 
 # What can be chosen on the page: name -> (default, whether a value is allowed).
-MAX_AT_ONCE = 4
+MAX_AT_ONCE = 6
 
 
 MAX_DOWNLOADS = 1000

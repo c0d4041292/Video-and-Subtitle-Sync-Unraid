@@ -282,14 +282,14 @@ def test_settings(site):
              "fix_order": "search_first", "find_missing": False}
     assert site("/api/status")[1]["settings"] == start
     picked = {}
-    for name, value in (("default_check", "quick"), ("compact", True), ("theme", "dark"), ("videos_at_once", 3), ("scan_order", "runtime_long"), ("daily_downloads", 300),
+    for name, value in (("default_check", "quick"), ("compact", True), ("theme", "dark"), ("videos_at_once", 6), ("scan_order", "runtime_long"), ("daily_downloads", 300),
                         ("fix_order", "sync_first"), ("find_missing", True)):
         picked[name] = value
         assert site("/api/settings", {"name": name, "value": value}) == (200, {"settings": {**start, **picked}})
         assert json.loads(chosen.read_text()) == picked and not list(chosen.parent.glob("*.tmp"))
     assert site("/api/settings", {"name": "compact", "value": False}, kind="text/plain")[0] == 415
     for name, bad in (("default_check", ("other", None, ["quick"], {})), ("compact", ("yes", None, 1, [])),
-                      ("theme", ("pink", None, '"><script>', ["dark"])), ("videos_at_once", (0, 5, -1, "2", 2.0, True, None)),
+                      ("theme", ("pink", None, '"><script>', ["dark"])), ("videos_at_once", (0, 7, -1, "2", 2.0, True, None)),
                       ("scan_order", ("size", None, ["path"], 1)),
                       ("find_missing", (1, "yes", None)), ("fix_order", ("other", None, True, [])), ("daily_downloads", (-1, 1001, "300", 2.5, True, None)),
                       ("other", (1,)), (None, (1,)), (["theme"], ("dark",))):
