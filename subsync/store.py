@@ -45,16 +45,19 @@ NAME = ["title", *NEW_COLUMNS]
 STATE_COLUMNS = {"requested_at": "TEXT", "english_subtitles": "INTEGER", "rules": "INTEGER",
                  "check_started_at": "TEXT", "progress": "REAL", "progress_at": "TEXT",
                  "check_type": "TEXT", "requested_type": "TEXT", "full_reason": "TEXT",
-                 "compared": "REAL", "added": "REAL"}
+                 "compared": "REAL", "added": "REAL",
+                 "old_status": "TEXT", "old_reason": "TEXT", "old_message": "TEXT"}
+# old_* is the result from before newer rules, kept to be shown while the video waits for its new check. Its status is pending, so
+# that nothing acts on it.
 # added is the earliest modified time seen for a path: Tdarr and the like write a file again, and its own time moves on.
 # duration_s of a video that waits is what the start of the file says, 0 if that could not be read, NULL if not looked at.
 ORDERS = {"path": "path", "added_new": "added DESC", "added_old": "added", "size_big": "size_bytes DESC", "size_small": "size_bytes",
           "runtime_short": "nullif(duration_s, 0) IS NULL, duration_s", "runtime_long": "coalesce(duration_s, 0) DESC"}
 NO_PROGRESS = "check_started_at=NULL,progress=NULL,progress_at=NULL,compared=NULL"
-RULES = 7                                 # version of the checking rules, kept with each result
+RULES = 8                                 # version of the checking rules, kept with each result
 # Which results each version may improve. They are checked again if they were made before it.
 CHANGED = {3: ("unclear", "jump"), 4: ("no_english_audio", "read_error"), 5: ("unclear",), 6: ("read_error", "unclear", "no_match"),
-           7: ("offset", "drift", "jump", "no_match", "unclear")}
+           7: ("offset", "drift", "jump", "no_match", "unclear"), 8: ("read_error",)}
 # Columns of replacements: action is 'search', 'sync' or 'delete'. now_path is the file it ended up with. seen is the
 # timing of every subtitle that was tried, so that it is not searched for again. stamp is the version of now_path, as in
 # subs_signature. copy is the saved copy of the old subtitle, within the data folder. downloads is how many subtitles Bazarr
@@ -162,11 +165,13 @@ class Store:
                 if [r[c] for c in NAME] != names:
                     self.db.execute(f"UPDATE files SET {','.join(c + '=?' for c in NAME)} WHERE id=?", (*names, r["id"]))
                 again = any(r["reason"] in reasons and (r["rules"] or 0) < v for v, reasons in CHANGED.items())
-                if again or (r["size_bytes"], r["mtime"], r["subs_signature"]) != (size, mtime, sig):
+                same = (r["size_bytes"], r["mtime"], r["subs_signature"]) == (size, mtime, sig)
+                if again or not same:
+                    old_result = (r["status"], r["reason"], r["message"]) if same and r["status"] != "pending" else (None,) * 3
                     # Results to improve go first, so that they are not missing from the lists for long.
                     self.db.execute("UPDATE files SET size_bytes=?,mtime=?,added=min(added, ?),subs_signature=?,status='pending',"
-                                    "reason=NULL,message=NULL,requested_at=coalesce(requested_at, ?) WHERE id=?",
-                                    (size, mtime, mtime, sig, now() if again and r["status"] != "pending" else None, r["id"]))
+                                    "reason=NULL,message=NULL,old_status=?,old_reason=?,old_message=?,requested_at=coalesce(requested_at, ?) WHERE id=?",
+                                    (size, mtime, mtime, sig, *old_result, now() if again and r["status"] != "pending" else None, r["id"]))
 
     def drop(self, gone):
         """gone(row) decides which rows no longer belong in the results."""
@@ -193,13 +198,22 @@ class Store:
                                 (problem, self.noted, problem is not None))
             self.noted = problem
 
-    def take(self, scanning, default="full", order="path"):
+    def take(self, scanning, default="full", order="path", choose=None):
         """The next file to check: requested ones first, then, during a scan, the rest in this order.
 
-        Its check_type is the kind asked for, or the default."""
+        Its check_type is the kind asked for, or the default. choose(rows), if given, picks one of all that
+        are waiting, in that order, or none."""
+        ready = (f"SELECT id, path FROM files WHERE status='pending' AND (requested_at IS NOT NULL OR ?) "
+                 f"ORDER BY requested_at IS NULL, requested_at, {ORDERS[order]}, path")
+        if choose:
+            with self.lock:
+                rows = self.db.execute(ready, (scanning,)).fetchall()
+            chosen = choose(rows)                 # can take seconds, so nobody has to wait for it
         with self.lock, self.db:
-            r = self.db.execute("SELECT id, path FROM files WHERE status='pending' AND (requested_at IS NOT NULL OR ?) "
-                                f"ORDER BY requested_at IS NULL, requested_at, {ORDERS[order]}, path LIMIT 1", (scanning,)).fetchone()
+            if choose:
+                r = chosen and self.db.execute("SELECT id FROM files WHERE id=? AND status='pending'", (chosen["id"],)).fetchone()
+            else:
+                r = self.db.execute(ready + " LIMIT 1", (scanning,)).fetchone()
             if r:
                 self.db.execute("UPDATE files SET status='checking',check_started_at=?,progress=NULL,progress_at=NULL,compared=NULL,"
                                 "full_reason=NULL,check_type=coalesce(requested_type, ?),requested_type=NULL WHERE id=?",
@@ -237,7 +251,7 @@ class Store:
             self._log(cols)
             self.db.execute("UPDATE files SET duration_s=:duration_s,status=:status,reason=:reason,message=:message,"
                             "checked_at=:checked_at,english_subtitles=:english_subtitles,check_type=:check_type,full_reason=coalesce(:full_reason,full_reason),"
-                            f"rules=:rules,{NO_PROGRESS} WHERE id=:id", cols)
+                            f"rules=:rules,old_status=NULL,old_reason=NULL,old_message=NULL,{NO_PROGRESS} WHERE id=:id", cols)
             # A full check asked for while a quick one was running still has to be done. Anything else is settled now.
             self.db.execute("UPDATE files SET status='pending' WHERE id=? AND requested_type='full' AND check_type='quick'",
                             (fid,))
@@ -340,7 +354,7 @@ class Store:
         with self.lock, self.db:
             active = [r["path"] for r in self.db.execute("SELECT path FROM replacements WHERE state!='done'")]
             known = self.db.execute("SELECT 1 FROM subtitles s JOIN files f ON f.id=s.file_id WHERE f.path=? AND "
-                                    "s.sub_path=? AND NOT s.forced", (path, sub_path)).fetchone()
+                                    "s.sub_path=? AND NOT s.forced AND f.old_status IS NULL", (path, sub_path)).fetchone()
             if action == "find":
                 known = not sub_path and self.db.execute("SELECT 1 FROM files WHERE path=? AND status='could_not_check' AND "
                                                          "reason IN (?,?)", (path, *NONE)).fetchone()
@@ -353,7 +367,8 @@ class Store:
     def replacement(self, state):
         """The oldest one in this state."""
         with self.lock:
-            return self.db.execute("SELECT * FROM replacements WHERE state=? ORDER BY id LIMIT 1", (state,)).fetchone()
+            return self.db.execute("SELECT * FROM replacements WHERE state=? AND (state!='waiting' OR path NOT IN (SELECT path "
+                                   "FROM files WHERE old_status IS NOT NULL)) ORDER BY id LIMIT 1", (state,)).fetchone()
 
     def update_replacement(self, rid, then=None, **kw):
         """then: (action, subtitle of the same video) to do next. Added in the same step, so that a restart cannot lose it."""

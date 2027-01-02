@@ -15,7 +15,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import timedelta
 
-from . import bazarr, config, media
+from . import bazarr, config, disks, media
 from .arrivals import Arrivals
 from .check import check, externals, signature
 from .names import describe
@@ -198,16 +198,24 @@ def one(store, fid, path, kind="full"):
 def work(store, scanning):
     """Check everything that is waiting. Requests that arrive meanwhile are taken next.
 
-    When fewer videos at once are chosen meanwhile, the ones that are running are finished first."""
-    running = set()
+    When fewer videos at once are chosen meanwhile, the ones that are running are finished first. Several at once
+    are always on different disks, so fewer run while the waiting videos are on fewer disks."""
+    running = {}                                  # and the disk that each one reads from
     with ThreadPoolExecutor(config.MAX_WORKERS) as ex:
         while True:
-            while len(running) < at_once() and not stop.is_set() and (r := store.take(scanning, default_check(), scan_order())):
-                running.add(ex.submit(one, store, r["id"], r["path"], r["check_type"]))
+            while len(running) < at_once() and not stop.is_set():
+                busy = {d for d in running.values() if d}
+                r = store.take(scanning, default_check(), scan_order(), (lambda rows: disks.pick(rows, busy)) if busy else None)
+                if not r:
+                    break
+                disk = disks.disk_of(r["path"], fresh=True)
+                if disk:
+                    log.info("Checking %s on %s", os.path.basename(r["path"]), disk)
+                running[ex.submit(one, store, r["id"], r["path"], r["check_type"])] = disk
             if not running:
                 return
-            done, running = wait(running, timeout=2, return_when=FIRST_COMPLETED)
-            for f in done:
+            for f in wait(running, timeout=2, return_when=FIRST_COMPLETED).done:
+                del running[f]
                 f.result()
 
 

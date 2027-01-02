@@ -7,7 +7,7 @@ import media
 
 MOST = 5000                   # videos or fixes in one section, so that the file stays small enough to use
 STATUS = {"could_not_check": "COULD NOT CHECK", "needs_attention": "NEEDS ATTENTION"}
-FILE = ("title", "path", "reason", "message", "check_type", "full_reason", "checked_at", "duration_s")
+FILE = ("title", "path", "reason", "message", "check_type", "full_reason", "checked_at", "duration_s", "recheck")
 SUBTITLE = ("source", "stream_index", "sub_path", "codec", "language", "title", "forced", "status", "reason", "message",
             "offset_s", "drift_s", "max_offset_s", "confidence", "confidence_level")
 INTRO = """\
@@ -22,6 +22,7 @@ How to read this file:
 - offset_s: how late the subtitles are, in seconds. Negative means early. drift_s: how much that changes from start to end.
   max_offset_s: the worst offset. confidence: 0 to 1, how sure the match is.
 - check_type "quick" listened to parts of the video, and "full" to all of it.
+- recheck 1: this is an older result, and the video is waiting to be checked again after an update.
 - source "embedded" is a subtitle inside the video file. "external" is a separate file.
 """
 ONLY_NEW = """\
@@ -72,7 +73,7 @@ def build(now, results, files, fixes, fixes_total, since=None):
             counts[status] = counts.get(status, 0) + n
     scan, auto = results["scan"] or {}, results["auto_search"]
     about = {"videos": counts, "settings": media.settings(), "bazarr_connected": media.can_replace(),
-             "scan": picked(scan, scan), "automatic_searches": auto}
+             "waiting_to_be_checked_again": results["recheck"], "scan": picked(scan, scan), "automatic_searches": auto}
     reasons = {status: {} for status in STATUS}
     out = []
     for status, title in STATUS.items():
@@ -80,7 +81,7 @@ def build(now, results, files, fixes, fixes_total, since=None):
         for f in rows:
             reasons[status][f["reason"]] = reasons[status].get(f["reason"], 0) + 1
         out.append(section(title, [
-            line({**f, "subtitles": [picked(s, SUBTITLE) for s in f["subtitles"]] or None},
+            line({**f, "recheck": f["recheck"] or None, "subtitles": [picked(s, SUBTITLE) for s in f["subtitles"]] or None},
                  (*FILE, "subtitles")) for f in rows[:MOST]], len(rows)))
     fixed = section("SUBTITLE FIXES THAT DID NOT WORK", [
         line(r, ("at", "action", "auto", "result", "title", "path", "sub_path", "message")) for r in fixes], fixes_total)

@@ -32,7 +32,8 @@ STATUSES = ("pending", "checking", "in_sync", "extra_subtitles", "needs_attentio
 ADDED_COLUMNS = {"kind": "'movie'", "series": "NULL", "season": "NULL", "episode": "NULL",
                  "episode_end": "NULL", "library": "'Movies'", "requested_at": "NULL",
                  "check_started_at": "NULL", "progress": "NULL", "progress_at": "NULL",
-                 "check_type": "NULL", "full_reason": "NULL", "compared": "NULL"}
+                 "check_type": "NULL", "full_reason": "NULL", "compared": "NULL",
+                 "old_status": "NULL", "old_reason": "NULL", "old_message": "NULL"}
 
 
 class ResultsError(Exception):
@@ -74,21 +75,27 @@ def added_columns(db):
 LISTED = ("in_sync", "extra_subtitles", "needs_attention", "could_not_check", "foreign_language")
 
 
+def shown(col, table=""):
+    """The status to list a video under. One that waits to be checked again after an update stays where it was."""
+    return f"{table}status" if col["old_status"] == "NULL" else f"COALESCE({table}old_status, {table}status)"
+
+
 def files_with(db, col, statuses, where="", values=()):
     marks = ",".join("?" * len(statuses))
     files = {r["id"]: {**dict(r), "subtitles": []} for r in db.execute(
-        "SELECT id, path, title, duration_s, status, reason, message, checked_at, "
+        f"SELECT id, path, title, duration_s, {shown(col)} AS status, COALESCE({col['old_reason']}, reason) AS reason, "
+        f"COALESCE({col['old_message']}, message) AS message, {col['old_status']} IS NOT NULL AS recheck, checked_at, "
         f"{col['kind']} AS kind, {col['series']} AS series, {col['season']} AS season, "
         f"{col['episode']} AS episode, {col['episode_end']} AS episode_end, {col['check_type']} AS check_type, "
         f"{col['full_reason']} AS full_reason, "
         f"COALESCE({col['library']}, 'Other') AS library FROM files f "
-        f"WHERE status IN ({marks}) {where}", (*statuses, *values))}
+        f"WHERE {shown(col)} IN ({marks}) {where}", (*statuses, *values))}
     for r in db.execute(
             "SELECT s.file_id, s.source, s.stream_index, s.sub_path, s.codec, s.language, "
             "s.title, s.forced, s.status, s.reason, s.message, s.offset_s, s.drift_s, "
             "s.max_offset_s, s.confidence, s.confidence_level "
             "FROM subtitles s JOIN files f ON f.id = s.file_id "
-            f"WHERE f.status IN ({marks}) {where} ORDER BY s.id", (*statuses, *values)):
+            f"WHERE {shown(col, 'f.')} IN ({marks}) {where} ORDER BY s.id", (*statuses, *values)):
         sub = dict(r)
         files[sub.pop("file_id")]["subtitles"].append(sub)
     return list(files.values())
@@ -102,13 +109,14 @@ def read_results(db):
         "FROM scan WHERE id = 1").fetchone()
     libraries = {}
     for name, status, n in db.execute(
-            f"SELECT COALESCE({col['library']}, 'Other'), status, COUNT(*) FROM files "
+            f"SELECT COALESCE({col['library']}, 'Other'), {shown(col)}, COUNT(*) FROM files "
             "GROUP BY 1, 2 ORDER BY 1"):
         libraries.setdefault(name, dict.fromkeys(STATUSES, 0))[status] = n
     return {
         "scan": dict(scan) if scan else None,
         "libraries": [{"name": name, "counts": c} for name, c in libraries.items()],
         **being_checked(db, col),
+        "recheck": db.execute(f"SELECT COUNT(*) FROM files WHERE {col['old_status']} IS NOT NULL").fetchone()[0],
         "requested": db.execute(
             f"SELECT COUNT(*) FROM files WHERE {col['requested_at']} IS NOT NULL").fetchone()[0],
         **read_replacements(db),
@@ -150,7 +158,8 @@ def read_folder(db, folder):
     start = folder + "/"
     entries = {}
     for r in db.execute(
-            f"SELECT path, status, reason, checked_at, {col['requested_at']} AS requested_at "
+            f"SELECT path, CASE status WHEN 'checking' THEN status ELSE {shown(col)} END AS status, "
+            f"COALESCE({col['old_reason']}, reason) AS reason, checked_at, {col['requested_at']} AS requested_at "
             "FROM files WHERE path >= ? AND path < ?", (start, folder + "0")):  # "0" follows "/"
         name, _, deeper = r["path"][len(start):].partition("/")
         e = entries.setdefault(name, {"counts": {}, "requested": 0})
@@ -290,11 +299,11 @@ def failures(only_new):
 
 def read_subtitle(db, path, sub_path):
     """The subtitle's status, which videos already have work under way, and what the page offers for this subtitle."""
-    start_reading(db)
-    r = db.execute("SELECT s.status, s.forced FROM subtitles s JOIN files f ON f.id = s.file_id "
+    col = start_reading(db)
+    r = db.execute(f"SELECT s.status, s.forced, {col['old_status']} IS NOT NULL AS recheck FROM subtitles s JOIN files f ON f.id = s.file_id "
                    "WHERE f.path = ? AND s.sub_path = ?", (path, sub_path)).fetchone()
     if not sub_path:                              # a video without any
-        r = db.execute("SELECT status, 0 AS forced FROM files WHERE path = ? AND status = 'could_not_check' "
+        r = db.execute("SELECT status, 0 AS forced, 0 AS recheck FROM files WHERE path = ? AND status = 'could_not_check' "
                        "AND reason IN ('no_subtitles', 'no_english_subtitles')", (path,)).fetchone()
     work = read_replacements(db)
     return r, [x["path"] for x in work["replacements"] if x["state"] != "done"], work["offers"].get(sub_path)

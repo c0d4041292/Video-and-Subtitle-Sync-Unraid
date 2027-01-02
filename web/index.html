@@ -315,8 +315,8 @@ tr.episode > td:first-child { padding-left: 30px; }
     </fieldset>
     <fieldset>
       <legend>Videos checked at the same time</legend>
-      <p><select id="at-once" aria-label="Videos checked at the same time"><option>1</option><option>2</option><option>3</option><option>4</option></select></p>
-      <p class="quiet">More than 1 helps only when the videos are on different disks. Several videos on the same hard drive can be slower and can make playback stutter. Each one also uses more processor.</p>
+      <p><select id="at-once" aria-label="Videos checked at the same time"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></p>
+      <p class="quiet">This is the most that run together. On Unraid, each one is on a different disk, so fewer run when the waiting videos are on fewer disks. Each one also uses more processor.</p>
       <p class="quiet">A change applies within seconds. With a lower number, checks that are already running are finished first.</p>
     </fieldset>
     <fieldset>
@@ -699,8 +699,8 @@ function fixNote(file) {
 }
 /* A word beside the title while something is being done. */
 function busyWord(f) {
-  const work = (f.episodes || [f]).map(e => running(e.path)).filter(Boolean);
-  if (!work.length) return null;
+  const all = f.episodes || [f], work = all.map(e => running(e.path)).filter(Boolean), again = all.filter(e => e.recheck).length;
+  if (!work.length) return again ? el("span", { className: "quiet light" }, all.length > 1 ? `Waiting for a recheck (${count(again)})` : "Waiting for a recheck") : null;
   const now = work.find(r => r.state !== "waiting"), word = now ? FIXES[now.action]?.busy || "Working" : "Queued";
   return el("span", { className: "quiet light" }, f.episodes && work.length > 1 ? `${word} (${work.length})` : word);
 }
@@ -724,6 +724,7 @@ const hasNone = f => f.status === "could_not_check" && ["no_subtitles", "no_engl
 /* The buttons for one subtitle, or for a video without any: replaceControl(NO_SUBTITLE, file). */
 function replaceControl(s, file) {
   if (!data.can_replace || s.source !== "external" || s.forced || s.status === "in_sync" || !s.none && !/\.srt$/i.test(s.sub_path || "")) return null;
+  if (file.recheck) return el("p", { className: "quiet" }, "This is the result from before the last update. The video will be checked again first.");
   const active = running(file.path), waiting = data.replace_waiting.includes(file.path) || fixAsked.has(file.path), offer = data.offers?.[s.sub_path];
   const syncFirst = data.settings.fix_order === "sync_first";
   const kinds = s.none ? ["find"] : ["search", ...(FIXES[offer] && offer !== "search" ? [offer] : [])];
