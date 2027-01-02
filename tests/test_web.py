@@ -230,6 +230,36 @@ def test_replace_request(site, monkeypatch):
     assert site("/api/replace", ask)[0] == 409
 
 
+def test_old_results_wait_for_a_new_check(site, monkeypatch):
+    """Listed and counted as before the update, marked, and not to be changed until the new check."""
+    import sqlite3
+    path, sub = site.movies + "/One (2001)/One (2001).mkv", site.movies + "/One (2001)/One (2001).en.srt"
+    db = sqlite3.connect(server.DB_PATH)
+    sample.build().backup(db)
+    for c in ("old_status", "old_reason", "old_message"):
+        db.execute(f"ALTER TABLE files ADD COLUMN {c} TEXT")
+    db.execute("UPDATE files SET path=?, status='pending', reason=NULL, message=NULL, old_status='needs_attention', old_reason='offset', "
+               "old_message='Late.' WHERE id=1", (path,))
+    db.execute("DELETE FROM subtitles WHERE file_id=1")
+    db.execute("INSERT INTO subtitles (file_id,source,sub_path,forced,status) VALUES (1,'external',?,0,'needs_attention')", (sub,))
+    db.commit()
+    db.close()
+    listed = site("/api/files?status=needs_attention")[1]["files"]
+    f = next(f for f in listed if f["path"] == path)
+    assert (f["reason"], f["message"], f["recheck"], len(f["subtitles"])) == ("offset", "Late.", 1, 1)
+    status = site("/api/status")[1]
+    assert sum(f["recheck"] for f in listed) == status["recheck"] == 1
+    assert len(listed) == sum(lib["counts"]["needs_attention"] for lib in status["libraries"])
+    assert browse(site, site.movies)[1]["results"]["One (2001)"]["counts"] == {"needs_attention": 1}
+    monkeypatch.setenv("BAZARR_URL", "http://bazarr")
+    (site.root / "config" / "bazarr-key").write_text("0123456789")
+    for action in ("search", "sync", "delete"):
+        code, got = site("/api/replace", {"path": path, "sub_path": sub, "action": action})
+        assert code == 409 and "checked again" in got["error"]
+    text = site("/api/failures", raw=True)[2]
+    assert '"waiting_to_be_checked_again": 1' in text and text.count('"recheck": 1') == 1
+
+
 def test_progress(site):
     import sqlite3
     db = sqlite3.connect(server.DB_PATH)

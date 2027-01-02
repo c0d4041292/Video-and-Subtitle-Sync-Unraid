@@ -268,6 +268,8 @@ def request_replacement(path, sub_path, action, subtitle, active, offer):
             raise BrowseError(409, "This video has subtitles by now, or was not checked yet. Reload the page.")
     elif not subtitle or subtitle["forced"] or not sub_path.lower().endswith(".srt"):
         raise BrowseError(404, "That subtitle is not in the results, or cannot be replaced.")
+    if subtitle["recheck"]:
+        raise BrowseError(409, "This video is waiting to be checked again after an update. Its subtitles can be changed after that.")
     if subtitle["status"] == "in_sync":
         raise BrowseError(409, "That subtitle is in sync, so it will not be changed.")
     if action in ("sync", "delete") and action != offer:

@@ -994,3 +994,33 @@ def test_lines_that_go_on_after_a_short_episode():
     both = lines + [(a + 660, b + 660) for a, b in fake_speech(seed=4, seconds=1320)[1]]
     for cues in (lines, both):
         assert abs(_whole(speech, cues, 120, 0.0).offset_s) < 0.3
+
+
+def test_old_results_stay_until_the_new_check(tmp_path):
+    """After an update with new rules, a result is kept to be shown, but nothing acts on it."""
+    st, path, sub = Store(str(tmp_path)), "/movies/a.mkv", "/movies/a.en.srt"
+    found = {path: (describe(path, "/movies"), 1, 1, "")}
+    st.add(found)
+    row = dict(source="external", sub_path=sub, forced=0, status="needs_attention", reason="offset")
+    bad = dict(duration_s=1, status="needs_attention", reason="offset", message="Late.")
+    st.finish(st.take(True)["id"], bad, [row])
+    assert len(st.flagged()) == 1
+    old = lambda: tuple(st.db.execute("SELECT status, old_status, old_reason, old_message FROM files").fetchone())
+    st.db.execute("UPDATE files SET rules=1")
+    for _ in range(2):                            # also when the library is listed again
+        st.add(found)
+        assert old() == ("pending", "needs_attention", "offset", "Late.")
+    assert not st.flagged() and not any(st.add_replacement(path, sub, a) for a in ("search", "sync", "delete"))
+    st.db.execute("INSERT INTO replacements (path,sub_path,state,requested_at,action) VALUES (?,?,'waiting','','delete')", (path, sub))
+    st.db.commit()
+    assert st.replacement("waiting") is None      # asked for before the update
+    st = Store(str(tmp_path))                     # a restart
+    fid = st.take(True)["id"]
+    assert old()[:2] == ("checking", "needs_attention") and not st.add_replacement(path, sub)
+    st.finish(fid, bad, [row])
+    assert st.replacement("waiting")
+    st.db.execute("DELETE FROM replacements")
+    assert old() == ("needs_attention", None, None, None) and st.add_replacement(path, sub)
+    st.db.execute("UPDATE files SET rules=1")
+    st.add({path: (*found[path][:2], 2, "")})     # another file by now, so the old result says nothing
+    assert old() == ("pending", None, None, None)
