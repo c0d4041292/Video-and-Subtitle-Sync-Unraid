@@ -284,7 +284,7 @@ def _whole(speech, cues, max_offset_s, bias_s):
     cuts = [[np.quantile(starts, q) for q in (1 / 4, 1 / 2, 3 / 4)], [q * n for q in (1 / 4, 1 / 2, 3 / 4)]]
     groups = [(0, len(chunks))]
     for cut in cuts:                              # quarters of the lines, then quarters of the time
-        edges = [0, *(int(np.searchsorted(ends, c)) + 1 for c in cut), len(chunks)]
+        edges = [0, *(min(int(np.searchsorted(ends, c)) + 1, len(chunks)) for c in cut), len(chunks)]   # lines can go on after the end
         groups += [(a, b) for a, b in zip(edges, edges[1:]) if b > a]
     z, centres = _curves(_highpass(speech), _highpass(cue_signal(cues, n)), max_lag, (chunks, groups))
     whole, best = z[0], int(z[0].argmax())

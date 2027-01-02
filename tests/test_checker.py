@@ -16,7 +16,7 @@ sys.path[:0] = [os.path.dirname(__file__), os.path.dirname(os.path.dirname(__fil
 from make_samples import movie, srt, subtitles
 from subsync import config, media, mkv, saved, store
 from subsync import __main__ as app
-from subsync.align import STEP, Result, _loose, _starts, align, cue_signal
+from subsync.align import STEP, Result, _loose, _starts, _whole, align, cue_signal
 from subsync.check import _doubtful, _embedded_rows, _ext_tags, check, externals, judge, summary
 from subsync.names import describe
 from subsync.store import SCHEMA, Store
@@ -986,3 +986,11 @@ def test_runtime(tmp_path):
         assert media.runtime(str(tmp_path / "b.mkv")) in (0, pytest.approx(70, abs=1.5))
     with pytest.raises(OSError):
         media.runtime(str(tmp_path / "gone.mkv"))
+
+
+def test_lines_that_go_on_after_a_short_episode():
+    """One subtitle file for two episodes: the first fits, and the other's lines all come after the end of the video."""
+    speech, lines = fake_speech(seconds=660)
+    both = lines + [(a + 660, b + 660) for a, b in fake_speech(seed=4, seconds=1320)[1]]
+    for cues in (lines, both):
+        assert abs(_whole(speech, cues, 120, 0.0).offset_s) < 0.3
